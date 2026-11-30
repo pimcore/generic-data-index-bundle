@@ -180,6 +180,12 @@ final class FieldlessClassMappingTest extends Unit
             isset($node['type']) || !empty($node['properties']),
             sprintf('standard_fields describes itself, got %s', json_encode($node))
         );
+        // an absent type is the engine's own object, inferred from a properties it did keep
+        $this->assertSame(
+            'object',
+            $node['type'] ?? 'object',
+            sprintf('standard_fields is an object container, got %s', json_encode($node))
+        );
         $this->assertContains(
             $node['dynamic'] ?? null,
             ['false', false],
