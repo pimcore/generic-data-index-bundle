@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 namespace Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexService\IndexHandler;
 
+use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\DefaultSearch\AttributeType;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\FieldCategory;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\FieldCategory\SystemField;
 use Pimcore\Bundle\GenericDataIndexBundle\Event\DataObject\ExtractFolderMappingEvent;
@@ -114,6 +115,8 @@ final class DataObjectIndexHandler extends AbstractIndexHandler
         }
 
         return [
+            // A class without a mappable field has no "properties" left to infer the type from.
+            'type' => AttributeType::OBJECT->value,
             'dynamic' => false,
             ...$this->indexMappingService->getMappingForFieldDefinitions(
                 $classDefinition->getFieldDefinitions()
