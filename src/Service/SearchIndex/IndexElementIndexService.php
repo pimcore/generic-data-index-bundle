@@ -47,15 +47,16 @@ final readonly class IndexElementIndexService implements IndexElementIndexServic
      */
     public function updateSiblings(AbstractObject|Document $element, string $elementType): void
     {
-        $newIndex = $element->getIndex();
-        if ($newIndex === $this->getIndexedIndex($element)
+        // Check the parent's sort mode before looking up the indexed index: the lookup is a blocking search
+        // request, and sibling indexes are only maintained for data objects in folders sorted by index.
+        if ($elementType === ElementType::DATA_OBJECT->value &&
+            $element->getParent()?->getChildrenSortBy() !== AbstractObject::OBJECT_CHILDREN_SORT_BY_INDEX
         ) {
             return;
         }
 
-        if ($elementType === ElementType::DATA_OBJECT->value &&
-            $element->getParent()?->getChildrenSortBy() !== AbstractObject::OBJECT_CHILDREN_SORT_BY_INDEX
-        ) {
+        $newIndex = $element->getIndex();
+        if ($newIndex === $this->getIndexedIndex($element)) {
             return;
         }
 
@@ -96,6 +97,8 @@ final readonly class IndexElementIndexService implements IndexElementIndexServic
 
             $index++;
         }
+
+        $this->bulkOperationService->commit();
     }
 
     private function getIndexedIndex(AbstractObject|Document $element): ?int
