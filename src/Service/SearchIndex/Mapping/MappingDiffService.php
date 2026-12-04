@@ -23,6 +23,11 @@ use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\Mapping\MappingField
  */
 final readonly class MappingDiffService implements MappingDiffServiceInterface
 {
+    private const KEY_PROPERTIES = 'properties';
+
+    /** The encoder's own default nesting limit, so a structure it would reject still reaches it. */
+    private const MAX_DEPTH = 512;
+
     private const SHAPE_OBJECT = 'object';
 
     private const SHAPE_NESTED = 'nested';
@@ -115,33 +120,94 @@ final readonly class MappingDiffService implements MappingDiffServiceInterface
     }
 
     /**
-     * Field adapters may put enum cases or other serializable values into the mapping. The engine
-     * receives their JSON form, so the comparison with the live mapping uses that form too.
+     * The mapping in the form the engine receives it: field adapters may put enum cases or other
+     * serializable values into it, and a property name carrying dots ("spec.width", e.g. a
+     * classification store key) is mapped as nested objects.
+     *
+     * Both are done in one pass. Encoding the whole mapping to JSON, decoding it back and then
+     * rebuilding the tree held it three times over, which a Classification Store of ETIM width
+     * makes hundreds of megabytes of transient.
      *
      * @throws JsonException
      */
     private function asSentToTheEngine(array $properties): array
     {
-        return $this->expandDottedNames(
-            json_decode(json_encode($properties, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR)
-        );
+        return $this->normaliseAndExpand($properties);
     }
 
     /**
-     * The engine maps a property name with dots ("spec.width", e.g. a classification store key) as
-     * nested objects (spec -> width), and returns the live mapping that way.
+     * @throws JsonException
      */
-    private function expandDottedNames(array $properties): array
+    private function normaliseAndExpand(array $properties, int $depth = 0): array
     {
         $expanded = [];
         foreach ($properties as $name => $node) {
-            if (is_array($node) && is_array($node['properties'] ?? null)) {
-                $node['properties'] = $this->expandDottedNames($node['properties']);
-            }
-            $this->insertAt($expanded, explode('.', (string) $name), $node);
+            $this->insertAt($expanded, explode('.', (string) $name), $this->normalise($node, $depth + 1));
         }
 
         return $expanded;
+    }
+
+    /**
+     * A value in the form the engine receives it. Only values the engine would not get verbatim
+     * are converted, so nothing is copied that does not have to be.
+     *
+     * Anything the walk cannot vouch for is handed to {@see self::asJson()}, which raises as the
+     * whole-mapping round trip did: a structure deeper than the encoder would accept (a
+     * self-referential array reaches this), and a string the encoder would reject.
+     *
+     * @throws JsonException
+     */
+    private function normalise(mixed $value, int $depth = 0): mixed
+    {
+        if ($depth > self::MAX_DEPTH) {
+            return $this->asJson($value);
+        }
+
+        if (is_array($value)) {
+            $normalised = [];
+            foreach ($value as $key => $inner) {
+                if (is_string($key) && !$this->isEncodable($key)) {
+                    $this->asJson($key);
+                }
+                $normalised[$key] = $key === self::KEY_PROPERTIES && is_array($inner)
+                    ? $this->normaliseAndExpand($inner, $depth + 1)
+                    : $this->normalise($inner, $depth + 1);
+            }
+
+            return $normalised;
+        }
+
+        if ($value === null || ($this->isEncodable($value) && is_scalar($value))) {
+            return $value;
+        }
+
+        return $this->asJson($value);
+    }
+
+    /**
+     * Whether `json_encode()` would accept the value as it stands. A non-finite float and a string
+     * that is not valid UTF-8 are the two it rejects, and both must keep raising.
+     */
+    private function isEncodable(mixed $value): bool
+    {
+        if (is_float($value)) {
+            return is_finite($value);
+        }
+
+        if (is_string($value)) {
+            return mb_check_encoding($value, 'UTF-8');
+        }
+
+        return true;
+    }
+
+    /**
+     * @throws JsonException
+     */
+    private function asJson(mixed $value): mixed
+    {
+        return json_decode(json_encode($value, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
     }
 
     /**

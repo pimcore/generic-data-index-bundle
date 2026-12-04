@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace Pimcore\Bundle\GenericDataIndexBundle\Tests\Unit\Service\SearchIndex\Mapping;
 
 use Codeception\Test\Unit;
+use JsonException;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\DefaultSearch\AttributeType;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\MappingFieldChangeAction;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Mapping\MappingDiffService;
@@ -410,6 +411,95 @@ final class MappingDiffServiceTest extends Unit
             'custom_fields' => ['properties' => ['score' => ['type' => 'double']]]];
 
         $this->assertSame(['custom_fields.score'], $this->service->diff($live, $new)->getStripPaths());
+    }
+
+    /**
+     * The mapping a field adapter builds carries enum cases, so the comparison has to put it into
+     * the form the engine receives. Doing that by encoding the whole mapping to JSON, decoding it
+     * back and then rebuilding the tree held it three times over; one pass holds it once.
+     *
+     * The guard is on memory, not on the output, which was already correct. The fixture carries an
+     * enum deliberately: a mapping of nothing but scalars does not exercise the path that costs.
+     */
+    public function testAWideMappingIsNormalisedInOnePassRatherThanCopiedRepeatedly(): void
+    {
+        $mapping = $this->wideMappingWithAnEnum();
+
+        // Built a second time rather than assigned: copy-on-write would separate only the outer
+        // array, which measures about a kilobyte and calibrates nothing.
+        $beforeBuild = memory_get_usage();
+        $independent = $this->wideMappingWithAnEnum();
+        $oneCopy = memory_get_usage() - $beforeBuild;
+        unset($independent);
+
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+        $diff = $this->service->diff($mapping, $mapping);
+        $transient = memory_get_peak_usage() - $before;
+
+        $this->assertGreaterThan(1_000_000, $oneCopy, 'precondition: the fixture is big enough to measure');
+        $this->assertFalse($diff->isEmpty(), 'precondition: the enum side differs from the plain live mapping');
+        // Measured on this fixture: encoding, decoding and then rebuilding the tree costs about
+        // 5.8 copies of it, one pass about 4.1. The bound sits between the two, so a return to
+        // the round-trip shape fails here.
+        $this->assertLessThan(
+            $oneCopy * 5,
+            $transient,
+            sprintf(
+                'normalising a wide mapping took %d bytes, more than five copies of it (%d)',
+                $transient,
+                $oneCopy
+            )
+        );
+    }
+
+    private function wideMappingWithAnEnum(): array
+    {
+        $groups = [];
+        for ($group = 0; $group < 400; $group++) {
+            $keys = [];
+            for ($key = 0; $key < 40; $key++) {
+                $keys['key' . $key] = ['type' => 'keyword'];
+            }
+            $groups['group' . $group] = ['type' => 'object', 'properties' => $keys];
+        }
+        $mapping = $this->standardFields(['attributes' => ['type' => 'object', 'properties' => $groups]]);
+        // what a field adapter actually puts there, and what forces the normalisation
+        $mapping['system_fields']['properties']['id']['type'] = AttributeType::LONG;
+
+        return $mapping;
+    }
+
+    /** A self-referential array raised JsonException through the encoder; the walk must still. */
+    public function testASelfReferentialMappingStillRaisesRatherThanRecursingForever(): void
+    {
+        $node = ['type' => 'object'];
+        $node['properties']['loop'] = &$node;
+        $mapping = $this->standardFields(['cycle' => $node]);
+
+        $this->expectException(JsonException::class);
+
+        $this->service->diff($this->standardFields([]), $mapping);
+    }
+
+    /** json_encode() rejects a string that is not valid UTF-8, and that must keep raising. */
+    public function testAStringTheEncoderWouldRejectStillRaises(): void
+    {
+        $mapping = $this->standardFields(['broken' => ['type' => 'keyword', 'null_value' => "\xB1\x31"]]);
+
+        $this->expectException(JsonException::class);
+
+        $this->service->diff($this->standardFields([]), $mapping);
+    }
+
+    /** A mapping the round trip would reject still reaches it, and still raises. */
+    public function testANonFiniteFloatStillRaises(): void
+    {
+        $mapping = $this->standardFields(['broken' => ['type' => 'float', 'null_value' => NAN]]);
+
+        $this->expectException(JsonException::class);
+
+        $this->service->diff($this->standardFields([]), $mapping);
     }
 
     private function standardFields(array $fields): array
