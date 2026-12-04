@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace Pimcore\Bundle\GenericDataIndexBundle\Tests\Unit\Service\SearchIndex\Mapping;
 
 use Codeception\Test\Unit;
+use JsonException;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\DefaultSearch\AttributeType;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\MappingFieldChangeAction;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Mapping\MappingDiffService;
@@ -410,6 +411,55 @@ final class MappingDiffServiceTest extends Unit
             'custom_fields' => ['properties' => ['score' => ['type' => 'double']]]];
 
         $this->assertSame(['custom_fields.score'], $this->service->diff($live, $new)->getStripPaths());
+    }
+
+    /**
+     * A mapping of nothing but scalars is unchanged by the JSON round trip, so the diff skips it.
+     * The guard is on memory rather than on the output, because the output was already correct:
+     * encoding and decoding a wide mapping, then rebuilding it, cost several times its own size,
+     * and a Classification Store of ETIM width made that exceed a worker's whole limit.
+     */
+    public function testAWideScalarMappingIsNotCopiedSeveralTimesToCompareIt(): void
+    {
+        $groups = [];
+        for ($group = 0; $group < 400; $group++) {
+            $keys = [];
+            for ($key = 0; $key < 40; $key++) {
+                $keys['key' . $key] = ['type' => 'keyword'];
+            }
+            $groups['group' . $group] = ['type' => 'object', 'properties' => $keys];
+        }
+        $mapping = $this->standardFields(['attributes' => ['type' => 'object', 'properties' => $groups]]);
+
+        // what one further copy of this mapping costs, measured rather than assumed
+        $beforeCopy = memory_get_usage();
+        $copy = $mapping;
+        $copy['system_fields']['properties']['probe'] = ['type' => 'long'];
+        $oneCopy = memory_get_usage() - $beforeCopy;
+        unset($copy);
+
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+        $diff = $this->service->diff($mapping, $mapping);
+        $peak = memory_get_peak_usage() - $before;
+
+        $this->assertTrue($diff->isEmpty(), 'precondition: the mapping is compared with itself');
+        $this->assertGreaterThan(0, $oneCopy, 'precondition: a copy of the fixture costs something');
+        $this->assertLessThan(
+            $oneCopy * 2,
+            $peak,
+            sprintf('comparing a wide mapping took %d bytes, more than two copies of it (%d)', $peak, $oneCopy)
+        );
+    }
+
+    /** A mapping the round trip would reject still reaches it, and still raises. */
+    public function testANonFiniteFloatStillRaisesRatherThanSkippingTheRoundTrip(): void
+    {
+        $mapping = $this->standardFields(['broken' => ['type' => 'float', 'null_value' => NAN]]);
+
+        $this->expectException(JsonException::class);
+
+        $this->service->diff($this->standardFields([]), $mapping);
     }
 
     private function standardFields(array $fields): array

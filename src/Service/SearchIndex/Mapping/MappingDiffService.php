@@ -122,9 +122,44 @@ final readonly class MappingDiffService implements MappingDiffServiceInterface
      */
     private function asSentToTheEngine(array $properties): array
     {
+        // The round trip is what makes those values comparable, but it costs several times the
+        // mapping's own size in memory, and a mapping holding a Classification Store of ETIM
+        // width is tens of megabytes. A mapping of nothing but scalars is unchanged by it, so
+        // the walk below buys the common case out of that cost.
+        if ($this->holdsOnlyEncodableScalars($properties)) {
+            return $this->expandDottedNames($properties);
+        }
+
         return $this->expandDottedNames(
             json_decode(json_encode($properties, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR)
         );
+    }
+
+    /**
+     * Whether every value in the tree is one `json_encode()` would hand back unchanged.
+     *
+     * Non-finite floats count as not encodable, so a mapping carrying one still reaches
+     * `json_encode()` and still raises {@see JsonException} rather than silently passing.
+     */
+    private function holdsOnlyEncodableScalars(array $properties): bool
+    {
+        foreach ($properties as $value) {
+            if (is_array($value)) {
+                if (!$this->holdsOnlyEncodableScalars($value)) {
+                    return false;
+                }
+
+                continue;
+            }
+            if ($value !== null && !is_scalar($value)) {
+                return false;
+            }
+            if (is_float($value) && !is_finite($value)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -133,6 +168,13 @@ final readonly class MappingDiffService implements MappingDiffServiceInterface
      */
     private function expandDottedNames(array $properties): array
     {
+        // Without a dotted name the expansion is the identity, and building a second tree of
+        // the same size is pure cost. Property names are unique within one map, so no two can
+        // merge here either.
+        if (!$this->hasDottedName($properties)) {
+            return $properties;
+        }
+
         $expanded = [];
         foreach ($properties as $name => $node) {
             if (is_array($node) && is_array($node['properties'] ?? null)) {
@@ -142,6 +184,25 @@ final readonly class MappingDiffService implements MappingDiffServiceInterface
         }
 
         return $expanded;
+    }
+
+    /**
+     * Whether any property name in the tree carries a dot. Read only, and stops at the first one.
+     */
+    private function hasDottedName(array $properties): bool
+    {
+        foreach ($properties as $name => $node) {
+            if (str_contains((string) $name, '.')) {
+                return true;
+            }
+            if (is_array($node)
+                && is_array($node['properties'] ?? null)
+                && $this->hasDottedName($node['properties'])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
