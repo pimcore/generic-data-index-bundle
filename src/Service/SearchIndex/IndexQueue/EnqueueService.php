@@ -231,7 +231,9 @@ final readonly class EnqueueService implements EnqueueServiceInterface
             $this->indexQueueRepository->enqueueByItemList(
                 $chunk,
                 $operation,
-                $this->timeService->getCurrentMillisecondTimestamp()
+                $this->timeService->getCurrentMillisecondTimestamp(),
+                // A queued DELETE means the dependent is gone; the worker skips an UPDATE of a missing element
+                keepQueuedDelete: true
             );
         }
     }
