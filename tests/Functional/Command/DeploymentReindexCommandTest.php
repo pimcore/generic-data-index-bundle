@@ -18,11 +18,9 @@ use Exception;
 use Pimcore\Bundle\GenericDataIndexBundle\Command\DeploymentReindexCommand;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\DeploymentReindexScope;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\MappingChangeStrategy;
-use Pimcore\Bundle\GenericDataIndexBundle\Exception\ClassDefinitionIndexUpdateFailedException;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\Deployment\IndexPlan;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\Deployment\IndexState;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\Deployment\IndexStateTarget;
-use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\ClassDefinition\ClassDefinitionReindexServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Deployment\DeploymentReindexServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexQueue\EnqueueServiceInterface;
 use Pimcore\Model\DataObject\ClassDefinition;
@@ -49,14 +47,15 @@ class DeploymentReindexCommandTest extends Unit
     /**
      * When reindexing a class definition fails, the deployment pipeline must see a
      * non-zero exit code instead of silently continuing with a stale index.
-     *
-     * @see https://github.com/pimcore/service-operations/issues/853
      */
     public function testReturnsFailureWhenClassDefinitionReindexThrows(): void
     {
-        $classDefinitionReindexService = $this->makeEmpty(ClassDefinitionReindexServiceInterface::class, [
-            'reindexClassDefinition' => static function (): bool {
-                throw new ClassDefinitionIndexUpdateFailedException('OpenSearch reindex failed (simulated 504)');
+        $class = (new ClassDefinition\Listing())->load()[0];
+        $deploymentReindexService = $this->makeEmpty(DeploymentReindexServiceInterface::class, [
+            'getTargets' => [IndexStateTarget::forClassDefinition($class)],
+            'plan' => fn (IndexStateTarget $target): IndexPlan => $this->changedPlan($target),
+            'execute' => static function (): bool {
+                throw new Exception('OpenSearch reindex failed (simulated 504)');
             },
         ]);
         $enqueueService = $this->makeEmpty(EnqueueServiceInterface::class, [
@@ -64,11 +63,7 @@ class DeploymentReindexCommandTest extends Unit
         ]);
 
         $commandTester = new CommandTester(
-            new DeploymentReindexCommand(
-                $enqueueService,
-                $classDefinitionReindexService,
-                $this->makeEmpty(DeploymentReindexServiceInterface::class)
-            )
+            new DeploymentReindexCommand($enqueueService, $deploymentReindexService)
         );
         $commandTester->execute([]);
 
@@ -79,8 +74,6 @@ class DeploymentReindexCommandTest extends Unit
     /**
      * Without options, a failing class must not keep the remaining classes from being updated,
      * every failed class must be reported and the run must still fail.
-     *
-     * @see https://github.com/pimcore/platform-version/issues/646
      */
     public function testFailedClassDoesNotStopTheRemainingClasses(): void
     {
@@ -90,14 +83,17 @@ class DeploymentReindexCommandTest extends Unit
         $expectedIds = array_map(static fn (ClassDefinition $class): ?string => $class->getId(), $classes);
         $processedIds = [];
 
-        $classDefinitionReindexService = $this->makeEmpty(ClassDefinitionReindexServiceInterface::class, [
-            'reindexClassDefinition' => static function (ClassDefinition $classDefinition) use (
-                $failingClass,
-                &$processedIds
-            ): bool {
-                $processedIds[] = $classDefinition->getId();
-                if ($classDefinition->getId() === $failingClass->getId()) {
-                    throw new ClassDefinitionIndexUpdateFailedException('copy failed (simulated timeout)');
+        $deploymentReindexService = $this->makeEmpty(DeploymentReindexServiceInterface::class, [
+            'getTargets' => array_map(
+                static fn (ClassDefinition $class): IndexStateTarget => IndexStateTarget::forClassDefinition($class),
+                $classes
+            ),
+            'plan' => fn (IndexStateTarget $target): IndexPlan => $this->changedPlan($target),
+            'execute' => static function (IndexPlan $plan) use ($failingClass, &$processedIds): bool {
+                $classDefinition = $plan->getTarget()->getClassDefinition();
+                $processedIds[] = $classDefinition?->getId();
+                if ($classDefinition?->getId() === $failingClass->getId()) {
+                    throw new Exception('copy failed (simulated timeout)');
                 }
 
                 return true;
@@ -108,11 +104,7 @@ class DeploymentReindexCommandTest extends Unit
         ]);
 
         $commandTester = new CommandTester(
-            new DeploymentReindexCommand(
-                $enqueueService,
-                $classDefinitionReindexService,
-                $this->makeEmpty(DeploymentReindexServiceInterface::class)
-            )
+            new DeploymentReindexCommand($enqueueService, $deploymentReindexService)
         );
         $commandTester->execute([]);
 
@@ -127,50 +119,121 @@ class DeploymentReindexCommandTest extends Unit
             ),
             $display
         );
-        $this->assertStringContainsString(
-            sprintf('Updated following ClassDefinitions: [%s]', implode(', ', array_slice($expectedIds, 1))),
-            $display
-        );
         $this->assertStringContainsString('Finished with errors', $display);
-        $this->assertStringNotContainsString('No updates needed', $display);
     }
 
-    public function testReturnsSuccessWhenNoClassDefinitionChanged(): void
+    public function testReturnsSuccessWhenNothingChanged(): void
     {
-        $classDefinitionReindexService = $this->makeEmpty(ClassDefinitionReindexServiceInterface::class, [
-            'reindexClassDefinition' => false,
+        $deploymentReindexService = $this->makeEmpty(DeploymentReindexServiceInterface::class, [
+            'getTargets' => [IndexStateTarget::forScope(DeploymentReindexScope::ASSETS)],
+            'plan' => static fn (IndexStateTarget $target): IndexPlan => new IndexPlan(
+                $target,
+                new IndexState('mapping', 'settings', '1.0'),
+                false,
+                false,
+                false,
+                false,
+                false,
+                []
+            ),
+            'execute' => false,
         ]);
         $enqueueService = $this->makeEmpty(EnqueueServiceInterface::class, [
             'dispatchQueueMessages' => Expected::never(),
         ]);
 
         $commandTester = new CommandTester(
-            new DeploymentReindexCommand(
-                $enqueueService,
-                $classDefinitionReindexService,
-                $this->makeEmpty(DeploymentReindexServiceInterface::class)
-            )
+            new DeploymentReindexCommand($enqueueService, $deploymentReindexService)
         );
         $commandTester->execute([]);
 
         $this->assertSame(Command::SUCCESS, $commandTester->getStatusCode());
-        $this->assertStringContainsString('No updates needed', $commandTester->getDisplay());
+        $this->assertStringContainsString('skip', $commandTester->getDisplay());
     }
 
-    public function testWithoutIndexOptionsTheExtendedChecksAreNotUsed(): void
+    /**
+     * Without index options the command behaves like --all: every index is checked, including the extended
+     * checks of the asset, document and folder indices.
+     */
+    public function testWithoutIndexOptionsAllIndicesAreChecked(): void
     {
-        $commandTester = new CommandTester(new DeploymentReindexCommand(
-            $this->makeEmpty(EnqueueServiceInterface::class),
-            $this->makeEmpty(ClassDefinitionReindexServiceInterface::class, ['reindexClassDefinition' => false]),
-            $this->makeEmpty(DeploymentReindexServiceInterface::class, [
-                'getTargets' => Expected::never(),
-                'execute' => Expected::never(),
-            ])
-        ));
+        $this->assertSame(DeploymentReindexScope::cases(), $this->scopesRequestedBy([]));
+        $this->assertSame(DeploymentReindexScope::cases(), $this->scopesRequestedBy(['--all' => true]));
+    }
 
-        $commandTester->execute([]);
+    public function testIndexOptionsLimitTheCheckedIndices(): void
+    {
+        $this->assertSame([DeploymentReindexScope::CLASSES], $this->scopesRequestedBy(['--classes' => true]));
+        $this->assertSame(
+            [DeploymentReindexScope::ASSETS, DeploymentReindexScope::DOCUMENTS],
+            $this->scopesRequestedBy(['--assets' => true, '--documents' => true])
+        );
+    }
+
+    public function testDryRunWithoutIndexOptionsChecksAllIndicesAndChangesNothing(): void
+    {
+        $scopes = null;
+        $deploymentReindexService = $this->makeEmpty(DeploymentReindexServiceInterface::class, [
+            'getTargets' => static function (array $requested) use (&$scopes): array {
+                $scopes = $requested;
+
+                return [IndexStateTarget::forScope(DeploymentReindexScope::ASSETS)];
+            },
+            'plan' => fn (IndexStateTarget $target): IndexPlan => $this->changedPlan($target),
+            'execute' => Expected::never(),
+            'getMappingChangeStrategy' => MappingChangeStrategy::COPY,
+        ]);
+
+        $commandTester = new CommandTester(new DeploymentReindexCommand(
+            $this->makeEmpty(EnqueueServiceInterface::class, ['dispatchQueueMessages' => Expected::never()]),
+            $deploymentReindexService
+        ));
+        $commandTester->execute(['--dry-run' => true]);
 
         $this->assertSame(Command::SUCCESS, $commandTester->getStatusCode());
+        $this->assertSame(DeploymentReindexScope::cases(), $scopes);
+        $this->assertStringContainsString('Dry run - nothing changed', $commandTester->getDisplay());
+    }
+
+    /**
+     * @param array<string, bool> $input
+     *
+     * @return DeploymentReindexScope[]
+     */
+    private function scopesRequestedBy(array $input): array
+    {
+        $scopes = null;
+        $deploymentReindexService = $this->makeEmpty(DeploymentReindexServiceInterface::class, [
+            'getTargets' => static function (array $requested) use (&$scopes): array {
+                $scopes = $requested;
+
+                return [];
+            },
+        ]);
+        $commandTester = new CommandTester(new DeploymentReindexCommand(
+            $this->makeEmpty(EnqueueServiceInterface::class),
+            $deploymentReindexService
+        ));
+        $commandTester->execute($input);
+
+        $this->assertSame(Command::SUCCESS, $commandTester->getStatusCode());
+        $this->assertIsArray($scopes);
+
+        return $scopes;
+    }
+
+    private function changedPlan(IndexStateTarget $target): IndexPlan
+    {
+        return new IndexPlan(
+            $target,
+            new IndexState('mapping', 'settings', '1.0'),
+            false,
+            true,
+            false,
+            false,
+            false,
+            ['mapping changed']
+        );
     }
 
     /**
@@ -210,7 +273,6 @@ class DeploymentReindexCommandTest extends Unit
 
         $commandTester = new CommandTester(new DeploymentReindexCommand(
             $enqueueService,
-            $this->makeEmpty(ClassDefinitionReindexServiceInterface::class),
             $deploymentReindexService
         ));
         $commandTester->execute(['--assets' => true, '--documents' => true]);
@@ -278,7 +340,6 @@ class DeploymentReindexCommandTest extends Unit
         ]);
         $commandTester = new CommandTester(new DeploymentReindexCommand(
             $this->makeEmpty(EnqueueServiceInterface::class, ['dispatchQueueMessages' => Expected::never()]),
-            $this->makeEmpty(ClassDefinitionReindexServiceInterface::class),
             $deploymentReindexService
         ));
         $commandTester->execute(['--all' => true, '--dry-run' => true]);
@@ -307,7 +368,6 @@ class DeploymentReindexCommandTest extends Unit
 
         $commandTester = new CommandTester(new DeploymentReindexCommand(
             $this->makeEmpty(EnqueueServiceInterface::class, ['dispatchQueueMessages' => Expected::never()]),
-            $this->makeEmpty(ClassDefinitionReindexServiceInterface::class),
             $deploymentReindexService
         ));
         $commandTester->execute(['--all' => true, '--dry-run' => true]);
@@ -339,7 +399,6 @@ class DeploymentReindexCommandTest extends Unit
 
         $commandTester = new CommandTester(new DeploymentReindexCommand(
             $this->makeEmpty(EnqueueServiceInterface::class),
-            $this->makeEmpty(ClassDefinitionReindexServiceInterface::class),
             $deploymentReindexService
         ));
         $commandTester->execute(['--assets' => true, '--documents' => true]);

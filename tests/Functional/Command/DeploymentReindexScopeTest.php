@@ -34,7 +34,6 @@ use Pimcore\Bundle\GenericDataIndexBundle\Service\SettingsStoreServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Tests\IndexTester;
 use Pimcore\Db;
 use Pimcore\Model\DataObject\ClassDefinition;
-use Symfony\Component\Console\Command\Command;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 
 /**
@@ -70,11 +69,14 @@ class DeploymentReindexScopeTest extends Unit
         $this->tester->clearQueue();
     }
 
-    public function testWithoutOptionsNoIndexStateIsStored(): void
+    public function testWithoutOptionsEveryIndexIsChecked(): void
     {
-        $this->tester->runConsoleCommand(self::COMMAND);
+        $output = $this->tester->runConsoleCommand(self::COMMAND);
 
-        $this->assertSame(0, $this->countIndexState());
+        foreach (['data object folders', 'assets', 'documents', 'class '] as $label) {
+            $this->assertStringContainsString($label, $output);
+        }
+        $this->assertGreaterThan(0, $this->countIndexState(), 'Without options the state of every index is stored');
     }
 
     public function testFirstRunOnlyStoresTheBaseline(): void
@@ -152,11 +154,14 @@ class DeploymentReindexScopeTest extends Unit
         $this->assertSame('1.0', $this->getSettingsStore()->getIndexState('document_data_version'));
     }
 
-    public function testDryRunNeedsAnIndexOption(): void
+    public function testDryRunWithoutOptionsChecksEveryIndexAndStoresNothing(): void
     {
-        $output = $this->tester->runConsoleCommand(self::COMMAND, ['--dry-run' => true], [], Command::INVALID);
+        $output = $this->tester->runConsoleCommand(self::COMMAND, ['--dry-run' => true]);
 
-        $this->assertStringContainsString('--dry-run needs one of', $output);
+        foreach (['data object folders', 'assets', 'documents', 'class '] as $label) {
+            $this->assertStringContainsString($label, $output);
+        }
+        $this->assertSame(0, $this->countIndexState(), '--dry-run must not store anything');
     }
 
     public function testAllCoversEveryIndex(): void
