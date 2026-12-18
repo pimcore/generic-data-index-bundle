@@ -221,6 +221,40 @@ class IndexQueueTest extends Unit
     }
 
     /**
+     * Deleting an element enqueues an UPDATE of its dependents, which are looked up in the index. A dependent deleted
+     * just before is still indexed while its DELETE is queued, so that UPDATE must not replace the DELETE.
+     *
+     * @throws Exception
+     */
+    public function testDeletingADependencyKeepsTheQueuedDeleteOfADeletedDependent(): void
+    {
+        $asset = TestHelper::createImageAsset();
+        $object = TestHelper::createEmptyObject();
+        $object->setImage($asset);
+        $object->save();
+        $this->tester->consume();
+        $this->tester->flushIndex();
+
+        $assetIndex = $this->searchIndexConfigService->getIndexName(self::ASSET_INDEX_NAME);
+        $objectIndex = $this->searchIndexConfigService->getIndexName($object->getClassName(), true);
+
+        $this->checkAndDeleteElement($object, $objectIndex);
+        $this->checkAndDeleteElement($asset, $assetIndex);
+
+        $this->assertSame(
+            IndexQueueOperation::DELETE->value,
+            Db::get()->fetchOne(
+                'SELECT operation FROM generic_data_index_queue WHERE elementId = ? AND elementType = ?',
+                [$object->getId(), ElementType::DATA_OBJECT->value]
+            )
+        );
+        $this->tester->consume();
+        $this->tester->flushIndex();
+
+        $this->tester->checkDeletedIndexEntry($object->getId(), $objectIndex);
+    }
+
+    /**
      * PEES-1991: a new relation to an asset reindexes the asset (its isReferenced flag), but must not enqueue the
      * elements that already depend on it. Before the fix every new relation enqueued all existing dependents.
      *
