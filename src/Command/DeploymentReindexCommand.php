@@ -18,11 +18,9 @@ use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\DeploymentReindexScop
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\MappingChangeStrategy;
 use Pimcore\Bundle\GenericDataIndexBundle\Exception\CommandAlreadyRunningException;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\Deployment\IndexPlan;
-use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\ClassDefinition\ClassDefinitionReindexServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Deployment\DeploymentReindexServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexQueue\EnqueueServiceInterface;
 use Pimcore\Console\AbstractCommand;
-use Pimcore\Model\DataObject\ClassDefinition;
 use Symfony\Component\Console\Command\LockableTrait;
 use Symfony\Component\Console\Helper\Table;
 use Symfony\Component\Console\Input\InputInterface;
@@ -42,7 +40,6 @@ final class DeploymentReindexCommand extends AbstractCommand
 
     public function __construct(
         private readonly EnqueueServiceInterface $enqueueService,
-        private readonly ClassDefinitionReindexServiceInterface $classDefinitionReindexService,
         private readonly DeploymentReindexServiceInterface $deploymentReindexService,
         ?string $name = null
     ) {
@@ -54,8 +51,8 @@ final class DeploymentReindexCommand extends AbstractCommand
         $this
             ->setName('generic-data-index:deployment:reindex')
             ->setDescription(
-                'Updates index/mapping for all classDefinitions which changed without' .
-                'deleting them. Afterwards are affected items added into the index queue.'
+                'Updates the indices whose mapping, index settings or data version changed without ' .
+                'deleting them. Afterwards the affected items are added into the index queue.'
             )
             ->addOption(
                 DeploymentReindexScope::CLASSES->value,
@@ -85,21 +82,21 @@ final class DeploymentReindexCommand extends AbstractCommand
                 self::OPTION_ALL,
                 null,
                 InputOption::VALUE_NONE,
-                'Check all indices for mapping, index settings and data version changes'
+                'Check all indices for mapping, index settings and data version changes (default without index options)'
             )
             ->addOption(
                 self::OPTION_DRY_RUN,
                 null,
                 InputOption::VALUE_NONE,
-                'Print the detected changes and the planned action per index without changing anything; ' .
-                'needs one of the index options'
+                'Print the detected changes and the planned action per index without changing anything'
             )
             ->setHelp(
-                'Without index options only the class definition indices are checked, by mapping checksum.' .
+                'Without index options all indices are checked (like --all), by mapping checksum, index ' .
+                'settings and data version.' .
                 PHP_EOL .
-                'With index options (--all, --classes, --folders, --assets, --documents) only the selected ' .
-                'indices are checked, by mapping checksum, index settings and data version. Values that were ' .
-                'never stored are stored as the baseline on the first run, without a reindex.'
+                'With index options (--classes, --folders, --assets, --documents) only the selected indices ' .
+                'are checked. Values that were never stored are stored as the baseline on the first run, ' .
+                'without a reindex.'
             );
     }
 
@@ -110,13 +107,6 @@ final class DeploymentReindexCommand extends AbstractCommand
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $scopes = $this->getScopes($input);
-        if ($scopes === [] && $input->getOption(self::OPTION_DRY_RUN)) {
-            $output->writeln(
-                '<error>--dry-run needs one of --all, --classes, --folders, --assets, --documents</error>'
-            );
-
-            return self::INVALID;
-        }
 
         if (!$this->lock()) {
             throw new CommandAlreadyRunningException(
@@ -125,81 +115,10 @@ final class DeploymentReindexCommand extends AbstractCommand
         }
 
         try {
-            if ($scopes !== []) {
-                return $this->executeForScopes($scopes, (bool) $input->getOption(self::OPTION_DRY_RUN), $output);
-            }
-
-            return $this->executeForClassDefinitions($output);
+            return $this->executeForScopes($scopes, (bool) $input->getOption(self::OPTION_DRY_RUN), $output);
         } finally {
             $this->release();
         }
-    }
-
-    private function executeForClassDefinitions(OutputInterface $output): int
-    {
-        try {
-            $updatedIds = [];
-            $failed = false;
-            $classesList = new ClassDefinition\Listing();
-            $classes = $classesList->load();
-
-            foreach ($classes as $classDefinition) {
-                try {
-                    $updated = $this->classDefinitionReindexService
-                        ->reindexClassDefinition($classDefinition, true, true)
-                    ;
-                } catch (Exception $e) {
-                    // Like the run with index options: report the class and go on with the
-                    // remaining ones.
-                    $failed = true;
-                    $output->writeln(sprintf(
-                        '<error>Updating class %s (%s) failed: %s</error>',
-                        $classDefinition->getName(),
-                        $classDefinition->getId(),
-                        $e->getMessage()
-                    ));
-
-                    continue;
-                }
-
-                if ($updated) {
-                    $updatedIds[] = $classDefinition->getId();
-                }
-            }
-
-            if ($updatedIds !== []) {
-                $output->writeln(
-                    sprintf(
-                        '<info>Updated following ClassDefinitions: [%s]</info>',
-                        implode(', ', $updatedIds)
-                    ),
-                    OutputInterface::VERBOSITY_NORMAL
-                );
-
-                $output->writeln(
-                    '<info>Dispatch queue messages</info>',
-                    OutputInterface::VERBOSITY_NORMAL
-                );
-
-                $this->enqueueService->dispatchQueueMessages(true);
-            } elseif (!$failed) {
-                $output->writeln('<info>No updates needed - everything is up to date</info>', OutputInterface::VERBOSITY_NORMAL);
-            }
-        } catch (Exception $e) {
-            $output->writeln('<error>' . $e->getMessage() . '</error>');
-
-            return self::FAILURE;
-        }
-
-        if ($failed) {
-            $output->writeln('<error>Finished with errors - see the failed classes above</error>');
-
-            return self::FAILURE;
-        }
-
-        $output->writeln('<info>Finished</info>', OutputInterface::VERBOSITY_NORMAL);
-
-        return self::SUCCESS;
     }
 
     /**
@@ -211,10 +130,13 @@ final class DeploymentReindexCommand extends AbstractCommand
             return DeploymentReindexScope::cases();
         }
 
-        return array_values(array_filter(
+        $scopes = array_values(array_filter(
             DeploymentReindexScope::cases(),
             static fn (DeploymentReindexScope $scope) => (bool) $input->getOption($scope->value)
         ));
+
+        // Without index options every index is checked, like with --all.
+        return $scopes === [] ? DeploymentReindexScope::cases() : $scopes;
     }
 
     /**

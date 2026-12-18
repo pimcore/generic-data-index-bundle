@@ -201,8 +201,7 @@ flowchart TB
 | Trigger | In-place | Odd/even copy | Index recreation | Rebuild from the database | Applies new `index_settings`? |
 | --- | --- | --- | --- | --- | --- |
 | Class save (admin UI, Studio, `classes-rebuild`) | If the mapping checksum changed and no class field was removed | If the mapping checksum changed and a class field was removed, or the index is missing | Last resort | That class | Only if reindexed |
-| `deployment:reindex` without options | Classes with a changed or missing checksum, unless a class field was removed or settings changed | Classes with a removed class field or changed settings, or a missing index | Last resort | Those classes | Only for those classes |
-| `deployment:reindex --all` (or an index option) | — | Indices with a changed mapping or changed settings | Last resort | Indices with a changed mapping or data version | Yes |
+| `deployment:reindex` (all indices, or the ones named by an index option) | Class indices with a changed or missing checksum, unless a class field was removed or settings changed | Indices with a removed class field, a changed mapping that is not applied in place, or changed settings, or a missing index | Last resort | Indices with a changed mapping or data version | Yes |
 | `update:index` (`-c`, `-a`) | Always, except a class index that lost a class field | If `PUT _mapping` is rejected, or a class index lost a class field | Last resort | Everything in scope | No |
 | `update:index -r` | — | — | Always | Everything in scope | Yes |
 | `generic-data-index:reindex` | — | Every class, asset and document index, forced | Last resort (`copy`) | Only for indices with stripped fields or a recreated index | Yes; search keeps working, writes during the copy are lost (see [Other Index Changes](../02_Configuration/03_Index_Management.md#other-index-changes)) |
@@ -556,10 +555,10 @@ code on failure. The locks don't cover copies that messenger workers run after a
 bin/console generic-data-index:deployment:reindex [--all] [--classes] [--folders] [--assets] [--documents] [--dry-run]
 ```
 
-Without options the command compares the mapping checksum of every class definition and runs an odd/even copy plus
-a rebuild from the database for the classes whose checksum changed or is missing, and creates the index of a class that has none. With an index option it also
-compares the `index_settings` hash and the data version (bundle version plus the `index_versions` configuration)
-of the selected indices:
+The command compares the mapping checksum, the `index_settings` hash and the data version (bundle version plus the
+`index_versions` configuration) of every index. Without index options it checks all indices, like `--all`; with
+`--classes`, `--folders`, `--assets` or `--documents` only the named ones. A class whose checksum changed or is
+missing is applied like on a class save, and the index of a class that has none is created:
 
 | Detected change | Action |
 | --- | --- |
@@ -569,13 +568,13 @@ of the selected indices:
 | Index missing | Create the index, then rebuild from the database |
 | No stored value yet | Store the current value as the baseline, no reindex |
 
-Without options, the first class that fails stops the run. With an index option, the command continues with the
-other indices and reports "Finished with errors" at the end. A failed index is retried on the next run.
+A failing index doesn't stop the others: the command continues with the other indices and reports "Finished with
+errors" at the end. A failed index is retried on the next run.
 
-Run it with `--all` as part of every deployment, after `pimcore:deployment:classes-rebuild`, with the messenger
+Run it as part of every deployment, after `pimcore:deployment:classes-rebuild`, with the messenger
 workers stopped since before the rebuild (see the
 [Deployment Procedure](../02_Configuration/07_Operations_Guide.md#deployment-procedure)). It costs nothing when
-nothing changed. The first run with an index option only stores the baseline; if that deployment also changes a
+nothing changed. The first run only stores the baseline of an index that has none; if that deployment also changes a
 mapping or `index_settings`, run `update:index` or `generic-data-index:reindex` once. `--dry-run` prints the
 detected changes and the planned action per index without changing anything. For a mapping change, the Detected
 column also lists per index the fields stripped in the copy ("fields stripped in the copy: ...") and the fields kept
