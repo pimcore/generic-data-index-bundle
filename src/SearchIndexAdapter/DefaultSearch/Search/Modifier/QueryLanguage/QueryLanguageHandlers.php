@@ -51,7 +51,8 @@ final readonly class QueryLanguageHandlers
             $pql->getQuery(),
             $this->indexEntityService->getByIndexName(
                 $this->indexNameResolver->resolveIndexName($context->getOriginalSearch())
-            )
+            ),
+            $context->getOriginalSearch()->getUser()
         );
 
         $context->getSearch()->addQuery(

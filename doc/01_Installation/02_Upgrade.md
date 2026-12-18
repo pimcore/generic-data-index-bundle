@@ -2,6 +2,18 @@
 
 Following steps are necessary during updating to newer versions.
 
+## Upgrade to 1.3.8
+- [PQL] Relation filters (`<relation>:<entity>.<field> ...`) are evaluated for the user of the search: they need the
+  permission for the type of the related elements and match elements in the workspaces of the user only, like the
+  main query of the search does. `ProcessorInterface::process()` takes the user as an optional third argument. The
+  search services pass the user of the search, so there is nothing to change for them. If you call `process()`
+  yourself for a user, pass the user; without a user the relation filters are not limited.
+- [PQL] The value of a relation filter is quoted correctly when the sub query is built, so quotes inside of the
+  value stay part of the value.
+- [Internal] `SubQueriesProcessor` takes a `UserPermissionServiceInterface` and a workspace `QueryServiceInterface`
+  as additional constructor arguments, and `PqlAdapterInterface::processSubQueries()` and
+  `SubQueriesProcessorInterface::processSubQueries()` take the user as an additional argument.
+
 ## Upgrade to 1.3.0
 - [Indexing] Added support for Elasticsearch in parallel to Opensearch. Opensearch remains the default search technology. If you are using Elasticsearch, you need to update your symfony configuration as follows:
 ```yml 
