@@ -25,6 +25,17 @@ $query = $queryLanguageProcessor->process(
 // $query is now a valid search index query array which can be used to search in the index
 ```
 
+When the query is processed for a user, pass the user as third argument. The relation filters
+(`<relation>:<entity>.<field> ...`) of the query are then evaluated with the permissions and workspaces of this user.
+
+```php
+$query = $queryLanguageProcessor->process(
+    'manufacturer:Manufacturer.name = "Jaguar"',
+    $indexEntityService->getByEntityName('Car'),
+    $user // \Pimcore\Model\User
+);
+```
+
 ## Exception Handling
 
 In both cases, the PQL processor will throw an exception if the PQL query is invalid. The exception message will contain detailed information about the error. Especially when you would like to allow users to enter PQL queries, you should catch the exception and provide a user-friendly error feedback. 

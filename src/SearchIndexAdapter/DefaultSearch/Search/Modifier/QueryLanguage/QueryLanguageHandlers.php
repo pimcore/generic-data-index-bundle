@@ -129,7 +129,8 @@ final readonly class QueryLanguageHandlers
                 $this->indexNameResolver->resolveIndexName(
                     $context->getOriginalSearch()
                 )
-            )
+            ),
+            $context->getOriginalSearch()->getUser()
         );
     }
 }

@@ -20,6 +20,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\ParserInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\ProcessorInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\QueryLanguage\PqlAdapterInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\CachedSearchIndexMappingServiceInterface;
+use Pimcore\Model\User;
 
 /**
  * @internal
@@ -34,7 +35,7 @@ final readonly class Processor implements ProcessorInterface
     ) {
     }
 
-    public function process(string $query, IndexEntity $indexEntity): array
+    public function process(string $query, IndexEntity $indexEntity, ?User $user = null): array
     {
 
         $this->lexer->setQuery($query);
@@ -46,7 +47,12 @@ final readonly class Processor implements ProcessorInterface
 
         $resultQuery = $parseResult->getQuery();
 
-        $subQueryResults = $this->pqlAdapter->processSubQueries($this, $query, $parseResult->getSubQueries());
+        $subQueryResults = $this->pqlAdapter->processSubQueries(
+            $this,
+            $query,
+            $parseResult->getSubQueries(),
+            $user
+        );
 
         if ($resultQuery instanceof ParseResultSubQuery) {
             return $this->pqlAdapter->transformSubQuery($resultQuery, $subQueryResults);

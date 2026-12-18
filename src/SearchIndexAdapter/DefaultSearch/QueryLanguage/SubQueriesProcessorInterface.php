@@ -17,6 +17,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\Exception\QueryLanguage\ParsingExcepti
 use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\ParseResultSubQuery;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\SubQueryResultList;
 use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\ProcessorInterface;
+use Pimcore\Model\User;
 
 /**
  * @internal
@@ -31,6 +32,7 @@ interface SubQueriesProcessorInterface
     public function processSubQueries(
         ProcessorInterface $processor,
         string $originalQuery,
-        array $subQueries
+        array $subQueries,
+        ?User $user
     ): SubQueryResultList;
 }
