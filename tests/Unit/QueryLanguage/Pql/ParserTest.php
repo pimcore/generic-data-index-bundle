@@ -344,6 +344,24 @@ final class ParserTest extends Unit
             ]
         );
 
+        // quotes inside of a value stay part of the value
+        $this->assertSubQueryResult(
+            'manufactorer:Manufactorer.name = "Jaguar"" or name = ""Land Rover"',
+            [
+                'relationFieldPath' => 'manufactorer',
+                'targetType' => 'Manufactorer',
+                'targetQuery' => 'name = "Jaguar"" or name = ""Land Rover"',
+            ]
+        );
+        $this->assertSubQueryResult(
+            "manufactorer:Manufactorer.name = 'Jag''uar'",
+            [
+                'relationFieldPath' => 'manufactorer',
+                'targetType' => 'Manufactorer',
+                'targetQuery' => 'name = "Jag\'\'uar"',
+            ]
+        );
+
         $this->assertSubQueriesResult(
             'manufactorer:Manufactorer.name = "Jaguar" or mainImage:Asset.id > 17',
             [
