@@ -312,7 +312,9 @@ final class Parser implements ParserInterface
 
         $value = $valueToken->value;
         if ($valueToken->type === QueryTokenType::T_STRING) {
-            $value = '"' . $value . '"';
+            // the lexer has removed the quote escaping of the original string, so it has to be restored
+            // to keep the value one single string in the query of the sub query
+            $value = '"' . str_replace(['"', "'"], ['""', "''"], $value) . '"';
         }
 
         $relationFieldPath = $this->handleFieldName(
