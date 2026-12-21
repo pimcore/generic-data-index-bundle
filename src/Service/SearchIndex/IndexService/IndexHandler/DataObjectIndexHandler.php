@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 namespace Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexService\IndexHandler;
 
+use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\DefaultSearch\AttributeType;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\FieldCategory;
 use Pimcore\Bundle\GenericDataIndexBundle\Event\DataObject\ExtractFolderMappingEvent;
 use Pimcore\Bundle\GenericDataIndexBundle\Event\DataObject\ExtractMappingEvent;
@@ -97,9 +98,13 @@ final class DataObjectIndexHandler extends AbstractIndexHandler
             return [];
         }
 
-        return $this->indexMappingService->getMappingForFieldDefinitions(
-            $classDefinition->getFieldDefinitions()
-        );
+        return [
+            // A class without a mappable field has no "properties" left to infer the type from.
+            'type' => AttributeType::OBJECT->value,
+            ...$this->indexMappingService->getMappingForFieldDefinitions(
+                $classDefinition->getFieldDefinitions()
+            ),
+        ];
     }
 
     private function fireEventAndGetCustomFieldsMapping(?ClassDefinition $classDefinition, array $customFields): array
