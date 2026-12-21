@@ -21,6 +21,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\SubQueryResultList
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\IndexEntity;
 use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\ProcessorInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\QueryLanguage\PqlAdapterInterface;
+use Pimcore\Model\User;
 use Symfony\Component\DependencyInjection\Attribute\TaggedIterator;
 
 /**
@@ -148,9 +149,10 @@ final readonly class PqlAdapter implements PqlAdapterInterface
     public function processSubQueries(
         ProcessorInterface $processor,
         string $originalQuery,
-        array $subQueries
+        array $subQueries,
+        ?User $user = null
     ): SubQueryResultList {
-        return $this->subQueriesProcessor->processSubQueries($processor, $originalQuery, $subQueries);
+        return $this->subQueriesProcessor->processSubQueries($processor, $originalQuery, $subQueries, $user);
     }
 
     public function transformSubQuery(ParseResultSubQuery $subQuery, SubQueryResultList $subQueryResults): array
