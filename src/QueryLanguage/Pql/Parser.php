@@ -20,6 +20,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\ParseResult;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\ParseResultSubQuery;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\IndexEntity;
 use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\ParserInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\QueryLanguage\ClassificationStorePqlHandler;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\QueryLanguage\PqlAdapterInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexEntityServiceInterface;
 
@@ -65,17 +66,25 @@ final class Parser implements ParserInterface
         /** @var Token[] */
         private readonly array $tokens = [],
         private readonly array $indexMapping = [],
+        private readonly ?ClassificationStorePqlHandler $classificationStoreHandler = null,
+        private readonly ?IndexEntity $indexEntity = null,
     ) {
     }
 
-    public function apply(string $query, array $tokens, array $indexMapping): ParserInterface
-    {
+    public function apply(
+        string $query,
+        array $tokens,
+        array $indexMapping,
+        ?IndexEntity $indexEntity = null
+    ): ParserInterface {
         return new Parser(
             $this->pqlAdapter,
             $this->indexEntityService,
             $query,
             $tokens,
-            $indexMapping
+            $indexMapping,
+            $this->classificationStoreHandler,
+            $indexEntity
         );
     }
 
@@ -227,20 +236,63 @@ final class Parser implements ParserInterface
             $this->throwParsingException(QueryTokenType::class, get_debug_type($operatorTokenType));
         }
 
-        $field = $this->handleFieldName($fieldToken, $field, $this->indexMapping, null);
-
         /** @var QueryTokenType $operatorTokenType */
-        $value = $valueToken->isA(...self::NUMERIC_TOKENS)
+        return $this->buildComparisonQuery(
+            $operatorTokenType,
+            $fieldToken,
+            $field,
+            $this->comparisonValue($valueToken)
+        );
+    }
+
+    /**
+     * What the comparison compares against: a number where the token carries one, and the keyword
+     * itself where it is `null` or `empty`, which the adapters translate on their own.
+     */
+    private function comparisonValue(Token $valueToken): mixed
+    {
+        if ($valueToken->isA(QueryTokenType::T_NULL)) {
+            return QueryTokenType::T_NULL;
+        }
+
+        if ($valueToken->isA(QueryTokenType::T_EMPTY)) {
+            return QueryTokenType::T_EMPTY;
+        }
+
+        return $valueToken->isA(...self::NUMERIC_TOKENS)
             ? $this->stringToNumber($valueToken->value)
             : $valueToken->value;
+    }
 
-        $value = $valueToken->isA(QueryTokenType::T_NULL) ?
-            QueryTokenType::T_NULL : $value;
+    /**
+     * A classification store key is an address of its own, so it is resolved before the field name
+     * resolution that would reject it for not existing under any single group.
+     *
+     * @throws ParsingException
+     */
+    private function buildComparisonQuery(
+        QueryTokenType $operatorTokenType,
+        Token $fieldToken,
+        string $field,
+        mixed $value
+    ): array {
+        $storeQuery = $this->classificationStoreHandler?->tryBuild(
+            $operatorTokenType,
+            $field,
+            $value,
+            $this->indexMapping,
+            $this->indexEntity
+        );
 
-        $value = $valueToken->isA(QueryTokenType::T_EMPTY) ?
-            QueryTokenType::T_EMPTY : $value;
+        if ($storeQuery !== null) {
+            return $storeQuery;
+        }
 
-        return $this->pqlAdapter->translateOperatorToSearchQuery($operatorTokenType, $field, $value);
+        return $this->pqlAdapter->translateOperatorToSearchQuery(
+            $operatorTokenType,
+            $this->handleFieldName($fieldToken, $field, $this->indexMapping, null),
+            $value
+        );
     }
 
     /**

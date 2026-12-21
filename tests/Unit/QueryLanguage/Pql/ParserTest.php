@@ -17,11 +17,16 @@ use Codeception\Test\Unit;
 use Pimcore\Bundle\GenericDataIndexBundle\Exception\QueryLanguage\ParsingException;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\ParseResult;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\ParseResultSubQuery;
+use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\IndexEntity;
 use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\Pql\Lexer;
 use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\Pql\Parser;
+use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\QueryLanguage\ClassificationStorePqlHandler;
+use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\QueryLanguage\ClassificationStoreQueryBuilder;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\QueryLanguage\PqlAdapter;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\QueryLanguage\SubQueriesProcessorInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\ElementServiceInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\ClassificationStore\KeyPathResolverInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\ClassificationStore\KeyPathSet;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexEntityService;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\SearchIndexConfigServiceInterface;
 
@@ -574,7 +579,45 @@ final class ParserTest extends Unit
         ];
     }
 
-    private function createParser(): Parser
+    public function testAClassificationStoreKeyIsAskedOfEveryGroupInsteadOfBeingRejected(): void
+    {
+        // without the store handler this field name does not exist in the mapping and the parser
+        // rejects it; with it, the name is an address of its own
+        $lexer = new Lexer();
+        $lexer->setQuery('technicalAttributes.length = 1111');
+
+        $result = $this->createParser(new KeyPathSet('standard_fields.technicalAttributes', [
+            'standard_fields.technicalAttributes.groupA.default.keyA' => '',
+            'standard_fields.technicalAttributes.groupB.default.keyA' => '',
+        ]))
+            ->apply(
+                'technicalAttributes.length = 1111',
+                $lexer->getTokens(),
+                ['index' => ['mappings' => ['properties' => []]]],
+                new IndexEntity('AccessoryPart', 'index', null)
+            )
+            ->parse();
+
+        self::assertSame(
+            [
+                'nested' => [
+                    'path' => 'standard_fields.technicalAttributes',
+                    'query' => [
+                        'bool' => [
+                            'should' => [
+                                ['match' => ['standard_fields.technicalAttributes.groupA.default.keyA' => 1111]],
+                                ['match' => ['standard_fields.technicalAttributes.groupB.default.keyA' => 1111]],
+                            ],
+                            'minimum_should_match' => 1,
+                        ],
+                    ],
+                ],
+            ],
+            $result->getQuery()
+        );
+    }
+
+    private function createParser(?KeyPathSet $storeKeyPaths = null): Parser
     {
         $indexEntityService = new IndexEntityService(
             $this->makeEmpty(SearchIndexConfigServiceInterface::class),
@@ -591,6 +634,13 @@ final class ParserTest extends Unit
         return new Parser(
             $pqlAdapter,
             $indexEntityService,
+            '',
+            [],
+            [],
+            new ClassificationStorePqlHandler(
+                $this->makeEmpty(KeyPathResolverInterface::class, ['resolve' => $storeKeyPaths]),
+                new ClassificationStoreQueryBuilder($pqlAdapter)
+            )
         );
     }
 }

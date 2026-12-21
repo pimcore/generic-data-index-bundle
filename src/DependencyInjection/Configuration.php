@@ -92,6 +92,16 @@ class Configuration implements ConfigurationInterface
                                 ->scalarNode('list_max_filter_options')
                                     ->defaultValue(500)
                                 ->end()
+                                ->integerNode('classification_store_max_filter_paths')
+                                    ->info(
+                                        'How many addresses one classification store key may occupy for a '
+                                        . 'filter to span every group it is assigned to. One clause is spent '
+                                        . 'per group, and the search engine caps a query at 1024 of them, so '
+                                        . 'a key assigned across a very large store is rejected rather than '
+                                        . 'silently failing.'
+                                    )
+                                    ->defaultValue(512)
+                                ->end()
                                 ->arrayNode('full_text_search_fields')
                                     ->info(
                                         'Fields a full-text search is run against when it does not name fields '

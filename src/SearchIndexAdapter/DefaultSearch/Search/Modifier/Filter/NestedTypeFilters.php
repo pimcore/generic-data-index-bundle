@@ -14,8 +14,11 @@ declare(strict_types=1);
 namespace Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\Search\Modifier\Filter;
 
 use Pimcore\Bundle\GenericDataIndexBundle\Attribute\Search\AsSearchModifierHandler;
+use Pimcore\Bundle\GenericDataIndexBundle\Enum\Search\ClassificationStoreGroupScope;
+use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\DefaultSearch\ConditionType;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\FieldCategory;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\DefaultSearch\Modifier\SearchModifierContextInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Model\DefaultSearch\Query\BoolQuery;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\DefaultSearch\Query\MatchNoneQuery;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\DefaultSearch\Query\NestedFilter;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\DefaultSearch\Query\SimpleQueryStringFilter;
@@ -27,6 +30,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\Filter\Basic\Int
 use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\Filter\Basic\NumberFilter;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\Filter\FieldType\BooleanMultiSelectFilter;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\Filter\FieldType\ClassificationStoreFilter;
+use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\Filter\FieldType\ClassificationStoreKeyFilter;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\Filter\FieldType\DateFilter;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\Filter\FieldType\MultiSelectFilter;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\Filter\FieldType\NestedFilter as NestedFilterParam;
@@ -37,6 +41,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\FullTextSearch\W
 use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\SearchModifierInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\Search\Modifier\FullTextSearch\FullTextSearchHandlers;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\Search\SearchService\MappedFieldPathServiceInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\Search\SearchService\SearchKeyPathResolverInterface;
 
 /**
  * @internal
@@ -53,7 +58,8 @@ final readonly class NestedTypeFilters
         private BasicFilters $basicFilters,
         private FieldTypeFilters $fieldTypeFilters,
         private FullTextSearchHandlers $fullTextSearchHandlers,
-        private MappedFieldPathServiceInterface $mappedFieldPathService
+        private MappedFieldPathServiceInterface $mappedFieldPathService,
+        private SearchKeyPathResolverInterface $searchKeyPathResolver
     ) {
     }
 
@@ -214,38 +220,265 @@ final readonly class NestedTypeFilters
         };
     }
 
-    private function getSubQuery(ClassificationStoreFilter|NestedFilterParam $filter, SearchInterface $search): ?array
-    {
-        $modifier = $filter->getSubModifier();
-        $fieldName = $this->buildFieldPrefix($filter->getFieldName());
-        if ($filter instanceof ClassificationStoreFilter) {
-            $fieldName = $this->buildStoreFieldPrefix($filter);
+    /**
+     * The same question asked of every group the key is assigned to, inside the one nested clause
+     * they all sit under. A key no group of the searched indices declares is not an address at
+     * all, and matches nothing rather than everything.
+     *
+     * A filter carrying several conditions - a quantity value's value and unit, an RGBA colour's
+     * four channels - is one question, so all of them are asked of the SAME address and the
+     * groups are ORed over those conjunctions. Rendering each condition as its own disjunction
+     * instead lets different groups satisfy different conditions, which matches elements no group
+     * matches.
+     */
+    #[AsSearchModifierHandler]
+    public function handleClassificationStoreKeyFilter(
+        ClassificationStoreKeyFilter $filter,
+        SearchModifierContextInterface $context
+    ): void {
+        $search = $context->getOriginalSearch();
+        $keyPaths = $this->searchKeyPathResolver->resolveForSearch(
+            $search,
+            $filter->getFieldName(),
+            $filter->getKeyName(),
+            $filter->getKeySegment(),
+            $filter->getLocale()
+        );
+
+        if ($keyPaths === null) {
+            $context->getSearch()->addQuery(new MatchNoneQuery());
+
+            return;
         }
 
+        $matchingGroups = [];
+        $groupsWithAValue = [];
+        $failingGroups = [];
+
+        foreach ($keyPaths->getPathsByPrefix() as $prefix => $paths) {
+            $groupMatches = $this->buildGroupQuery($filter, $prefix, $paths, $search);
+            if ($groupMatches === null) {
+                continue;
+            }
+
+            $hasValue = $this->groupHoldsAValue($paths);
+
+            $matchingGroups[] = $groupMatches;
+            $groupsWithAValue[] = $hasValue;
+            $failingGroups[] = ['bool' => ['must' => [$hasValue], 'must_not' => [$groupMatches]]];
+        }
+
+        if ($matchingGroups === []) {
+            return;
+        }
+
+        if ($filter->getGroupScope() === ClassificationStoreGroupScope::ALL) {
+            $context->getSearch()->addQuery($this->buildAllGroupsQuery(
+                $keyPaths->getNestedPath(),
+                $groupsWithAValue,
+                $failingGroups
+            ));
+
+            return;
+        }
+
+        $context->getSearch()->addQuery(
+            new NestedFilter($keyPaths->getNestedPath(), $this->anyOf($matchingGroups))
+        );
+    }
+
+    /**
+     * What one group has to hold for the filter to be satisfied there: the conditions asked of
+     * each address the key occupies in that group, any of which answers for the group.
+     *
+     * The conditions are rendered per address and not once per group, because an addressed name
+     * can stand for several keys of one group and the "holds a value" guard of the ALL scope
+     * covers every one of them. Rendered once, the conditions would carry the single key the
+     * caller named in the sub-modifier's own field name, and the guard would see a key the
+     * conditions could never match.
+     *
+     * Null when the filter renders to nothing at all for this group.
+     *
+     * @param list<string> $paths
+     */
+    private function buildGroupQuery(
+        ClassificationStoreKeyFilter $filter,
+        string $prefix,
+        array $paths,
+        SearchInterface $search
+    ): ?array {
+        $conjunctions = [];
+        foreach ($paths as $path) {
+            $conjunction = $this->buildKeyConjunction($filter, $prefix, $path, $search);
+            if ($conjunction !== null) {
+                $conjunctions[] = $conjunction;
+            }
+        }
+
+        if ($conjunctions === []) {
+            return null;
+        }
+
+        // A group holding the key once is its own answer, and the bool wrapper would add a level.
+        return count($conjunctions) === 1 ? $conjunctions[0] : $this->anyOf($conjunctions);
+    }
+
+    /**
+     * Every condition of the filter against one address, which that address satisfies only as a
+     * whole. Null when the filter renders to nothing at all against it.
+     */
+    private function buildKeyConjunction(
+        ClassificationStoreKeyFilter $filter,
+        string $prefix,
+        string $path,
+        SearchInterface $search
+    ): ?array {
+        $conditions = [];
+        foreach ($filter->getSubModifiers() as $subModifier) {
+            $subQuery = $this->buildSubQuery($subModifier, $prefix, $search, $this->addressRead($subModifier, $path));
+            if ($subQuery !== null) {
+                $conditions[] = $subQuery;
+            }
+        }
+
+        if ($conditions === []) {
+            return null;
+        }
+
+        // A lone condition is its own conjunction, and the bool wrapper would only add a level.
+        return count($conditions) === 1 ? $conditions[0] : ['bool' => ['must' => $conditions]];
+    }
+
+    /**
+     * The field one sub-modifier reads for one resolved address: the address itself, plus
+     * whatever the sub-modifier names below the key - the `.value` of a quantity value, say.
+     *
+     * The first segment of a sub-modifier's own field name is how the caller names the key, and
+     * the resolved address replaces it. That is what lets the same sub-modifier be asked of every
+     * address the key occupies, including the addresses of a caller that holds a name rather than
+     * an index segment and cannot write one. Null for a sub-modifier that reads no single field,
+     * which is rendered against the whole search instead of an address.
+     */
+    private function addressRead(SearchModifierInterface $subModifier, string $path): ?string
+    {
+        $fieldName = match (true) {
+            $subModifier instanceof BooleanFilter,
+            $subModifier instanceof IntegerFilter,
+            $subModifier instanceof NumberFilter,
+            $subModifier instanceof WildcardSearch => $subModifier->getFieldName(),
+
+            $subModifier instanceof BooleanMultiSelectFilter,
+            $subModifier instanceof DateFilter,
+            $subModifier instanceof MultiSelectFilter,
+            $subModifier instanceof NumberRangeFilter,
+            $subModifier instanceof TimeFilter => $subModifier->getField(),
+
+            default => null,
+        };
+
+        if ($fieldName === null) {
+            return null;
+        }
+
+        $belowTheKey = strstr($fieldName, '.');
+
+        return $belowTheKey === false ? $path : $path . $belowTheKey;
+    }
+
+    /**
+     * "No group that holds a value for the key fails the conditions", plus the guard that some
+     * group holds one - without it an element with no value anywhere would satisfy the negation.
+     *
+     * The groups that hold nothing are ignored on purpose: a key is assigned to far more groups
+     * than it is ever filled in, so demanding a matching value from every assigned group would
+     * match nothing at all.
+     *
+     * @param list<array<string, mixed>> $groupsWithAValue
+     * @param list<array<string, mixed>> $failingGroups
+     */
+    private function buildAllGroupsQuery(string $nestedPath, array $groupsWithAValue, array $failingGroups): BoolQuery
+    {
+        return new BoolQuery([
+            // `filter` rather than `must`: the clause decides membership, it should not score.
+            ConditionType::FILTER->value => new NestedFilter($nestedPath, $this->anyOf($groupsWithAValue)),
+            ConditionType::MUST_NOT->value => new NestedFilter($nestedPath, $this->anyOf($failingGroups)),
+        ]);
+    }
+
+    /**
+     * One group holds a value for the key, which is any of the addresses it occupies there: an
+     * addressed name can stand for several keys of the same group.
+     *
+     * @param list<string> $paths
+     *
+     * @return array<string, mixed>
+     */
+    private function groupHoldsAValue(array $paths): array
+    {
+        $exists = array_map(static fn (string $path): array => ['exists' => ['field' => $path]], $paths);
+
+        return count($exists) === 1 ? $exists[0] : $this->anyOf($exists);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $branches
+     *
+     * @return array<string, mixed>
+     */
+    private function anyOf(array $branches): array
+    {
+        return ['bool' => ['should' => $branches, 'minimum_should_match' => 1]];
+    }
+
+    private function getSubQuery(ClassificationStoreFilter|NestedFilterParam $filter, SearchInterface $search): ?array
+    {
+        $fieldName = $filter instanceof ClassificationStoreFilter
+            ? $this->buildStoreFieldPrefix($filter)
+            : $this->buildFieldPrefix($filter->getFieldName());
+
+        return $this->buildSubQuery($filter->getSubModifier(), $fieldName, $search);
+    }
+
+    /**
+     * One sub-modifier rendered against one address. The address is a parameter because a key
+     * filtered across its groups renders the same sub-modifier once per group.
+     *
+     * $resolved is the complete field a key filter resolved for this sub-modifier, which replaces
+     * the prefix and the sub-modifier's own field name; every other caller leaves it unset and
+     * the sub-modifier names the field below the prefix, as it always did.
+     */
+    private function buildSubQuery(
+        SearchModifierInterface $modifier,
+        string $fieldName,
+        SearchInterface $search,
+        ?string $resolved = null
+    ): ?array {
         return match (true) {
             $modifier instanceof BooleanFilter =>
-            $this->basicFilters->getBooleanQuery($modifier, $fieldName, $search)->toArrayAsSubQuery(),
+            $this->basicFilters->getBooleanQuery($modifier, $fieldName, $search, $resolved)->toArrayAsSubQuery(),
 
             $modifier instanceof IntegerFilter, $modifier instanceof NumberFilter =>
-            $this->basicFilters->getNumberQuery($modifier, $fieldName, $search)->toArrayAsSubQuery(),
+            $this->basicFilters->getNumberQuery($modifier, $fieldName, $search, $resolved)->toArrayAsSubQuery(),
 
             $modifier instanceof DateFilter =>
-            $this->fieldTypeFilters->getDateFilterQuery($modifier, $fieldName, $search)->toArray(true),
+            $this->fieldTypeFilters->getDateFilterQuery($modifier, $fieldName, $search, $resolved)->toArray(true),
 
             $modifier instanceof TimeFilter =>
-            $this->fieldTypeFilters->getTimeFilterQuery($modifier, $fieldName, $search)->toArray(true),
+            $this->fieldTypeFilters->getTimeFilterQuery($modifier, $fieldName, $search, $resolved)->toArray(true),
 
             $modifier instanceof MultiSelectFilter =>
-            $this->fieldTypeFilters->getMultiSelectQuery($modifier, $fieldName, $search)->toArrayAsSubQuery(),
+            $this->fieldTypeFilters->getMultiSelectQuery($modifier, $fieldName, $search, $resolved)
+                ->toArrayAsSubQuery(),
 
             $modifier instanceof BooleanMultiSelectFilter =>
-            $this->fieldTypeFilters->getBooleanMultiSelectFilter($modifier, $fieldName, $search)?->toArrayAsSubQuery(),
+            $this->fieldTypeFilters->getBooleanMultiSelectFilter($modifier, $fieldName, $search, $resolved)
+                ?->toArrayAsSubQuery(),
 
             $modifier instanceof NumberRangeFilter =>
-            $this->fieldTypeFilters->getNumberRangeFilter($modifier, $fieldName, $search)->toArray(true),
+            $this->fieldTypeFilters->getNumberRangeFilter($modifier, $fieldName, $search, $resolved)->toArray(true),
 
             $modifier instanceof WildcardSearch =>
-            $this->fullTextSearchHandlers->getWildCardSubQuery($modifier, $fieldName, $search)
+            $this->fullTextSearchHandlers->getWildCardSubQuery($modifier, $fieldName, $search, $resolved)
                 ?->toArrayAsSubQuery(),
 
             $modifier instanceof FullTextSearch => $this->handleFullTextSearch($modifier),

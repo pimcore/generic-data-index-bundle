@@ -41,7 +41,12 @@ final readonly class Processor implements ProcessorInterface
         $tokens = $this->lexer->getTokens();
 
         $parseResult = $this->parser
-            ->apply($query, $tokens, $this->cachedSearchIndexMappingService->getMapping($indexEntity->getIndexName()))
+            ->apply(
+                $query,
+                $tokens,
+                $this->cachedSearchIndexMappingService->getMapping($indexEntity->getIndexName()),
+                $indexEntity
+            )
             ->parse();
 
         $resultQuery = $parseResult->getQuery();

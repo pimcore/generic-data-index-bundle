@@ -16,6 +16,7 @@ namespace Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage;
 use Doctrine\Common\Lexer\Token;
 use Pimcore\Bundle\GenericDataIndexBundle\Exception\QueryLanguage\ParsingException;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\ParseResult;
+use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\IndexEntity;
 
 /**
  * @internal
@@ -25,7 +26,12 @@ interface ParserInterface
     /**
      * @param Token[] $tokens
      */
-    public function apply(string $query, array $tokens, array $indexMapping): ParserInterface;
+    public function apply(
+        string $query,
+        array $tokens,
+        array $indexMapping,
+        ?IndexEntity $indexEntity = null
+    ): ParserInterface;
 
     /**
      * @throws ParsingException

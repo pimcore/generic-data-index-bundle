@@ -73,14 +73,15 @@ final readonly class FullTextSearchHandlers
     public function getWildCardSubQuery(
         WildcardSearch $wildcardSearch,
         ?string $prefix = null,
-        ?SearchInterface $search = null
+        ?SearchInterface $search = null,
+        ?string $resolvedFieldName = null
     ): ?WildcardFilter {
         if (empty($wildcardSearch->getSearchTerm())) {
             return null;
         }
 
-        $fieldName = $wildcardSearch->getFieldName();
-        if ($prefix) {
+        $fieldName = $resolvedFieldName ?? $wildcardSearch->getFieldName();
+        if ($prefix && $resolvedFieldName === null) {
             $fieldName = $prefix . '.' . $fieldName;
         }
 
