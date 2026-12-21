@@ -237,18 +237,45 @@ final class Parser implements ParserInterface
         }
 
         /** @var QueryTokenType $operatorTokenType */
-        $value = $valueToken->isA(...self::NUMERIC_TOKENS)
+        return $this->buildComparisonQuery(
+            $operatorTokenType,
+            $fieldToken,
+            $field,
+            $this->comparisonValue($valueToken)
+        );
+    }
+
+    /**
+     * What the comparison compares against: a number where the token carries one, and the keyword
+     * itself where it is `null` or `empty`, which the adapters translate on their own.
+     */
+    private function comparisonValue(Token $valueToken): mixed
+    {
+        if ($valueToken->isA(QueryTokenType::T_NULL)) {
+            return QueryTokenType::T_NULL;
+        }
+
+        if ($valueToken->isA(QueryTokenType::T_EMPTY)) {
+            return QueryTokenType::T_EMPTY;
+        }
+
+        return $valueToken->isA(...self::NUMERIC_TOKENS)
             ? $this->stringToNumber($valueToken->value)
             : $valueToken->value;
+    }
 
-        $value = $valueToken->isA(QueryTokenType::T_NULL) ?
-            QueryTokenType::T_NULL : $value;
-
-        $value = $valueToken->isA(QueryTokenType::T_EMPTY) ?
-            QueryTokenType::T_EMPTY : $value;
-
-        // a classification store key is an address of its own, resolved before the field name
-        // resolution that would reject it for not existing under any single group
+    /**
+     * A classification store key is an address of its own, so it is resolved before the field name
+     * resolution that would reject it for not existing under any single group.
+     *
+     * @throws ParsingException
+     */
+    private function buildComparisonQuery(
+        QueryTokenType $operatorTokenType,
+        Token $fieldToken,
+        string $field,
+        mixed $value
+    ): array {
         $storeQuery = $this->classificationStoreHandler?->tryBuild(
             $operatorTokenType,
             $field,
@@ -261,9 +288,11 @@ final class Parser implements ParserInterface
             return $storeQuery;
         }
 
-        $field = $this->handleFieldName($fieldToken, $field, $this->indexMapping, null);
-
-        return $this->pqlAdapter->translateOperatorToSearchQuery($operatorTokenType, $field, $value);
+        return $this->pqlAdapter->translateOperatorToSearchQuery(
+            $operatorTokenType,
+            $this->handleFieldName($fieldToken, $field, $this->indexMapping, null),
+            $value
+        );
     }
 
     /**

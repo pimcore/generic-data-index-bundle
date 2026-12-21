@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\ClassificationStore;
 
 use Pimcore\Bundle\GenericDataIndexBundle\Exception\InvalidArgumentException;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\CachedSearchIndexMappingServiceInterface;
 
 /**
  * Resolves a classification store key addressed by its name alone to every group it is assigned
@@ -23,7 +24,7 @@ interface KeyPathResolverInterface
 {
     /**
      * @param array $indexMappings the mappings of the indices being searched, as
-     *                             {@see \Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\CachedSearchIndexMappingServiceInterface::getMapping()}
+     *                             {@see CachedSearchIndexMappingServiceInterface::getMapping()}
      *                             returns them
      * @param string|null $locale the language node to restrict to, null for every node the key
      *                            is indexed under

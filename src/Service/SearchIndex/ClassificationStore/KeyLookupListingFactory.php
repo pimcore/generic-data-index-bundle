@@ -16,7 +16,6 @@ namespace Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Classificati
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\SearchIndexConfigService;
 use Pimcore\Bundle\StaticResolverBundle\Models\DataObject\ClassDefinitionResolverInterface;
 use Pimcore\Model\DataObject\ClassDefinition;
-use Pimcore\Model\DataObject\Classificationstore\KeyConfig;
 use Pimcore\Model\DataObject\Classificationstore\KeyConfig\Listing as KeyConfigListing;
 
 /**
@@ -52,9 +51,7 @@ final readonly class KeyLookupListingFactory implements KeyLookupListingFactoryI
         $listing = new KeyConfigListing();
         $listing->setCondition('name = ? AND storeId = ?', [$keyName, $storeId]);
 
-        /** @var KeyConfig[] $keys */
-        $keys = $listing->getList();
-
-        return $keys;
+        // the listing already declares KeyConfig[], which is what the interface promises
+        return $listing->getList();
     }
 }

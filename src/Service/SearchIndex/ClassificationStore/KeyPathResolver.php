@@ -31,6 +31,8 @@ final readonly class KeyPathResolver implements KeyPathResolverInterface
 {
     private const VALUE_LEAF = 'value';
 
+    private const PROPERTIES = 'properties';
+
     public function __construct(
         private KeyLookupInterface $keyLookup,
         private int $maxPaths,
@@ -75,49 +77,103 @@ final readonly class KeyPathResolver implements KeyPathResolverInterface
         string $addressed
     ): ?KeyPathSet {
         $nestedPath = FieldCategory::STANDARD_FIELDS->value . '.' . $storeField;
-        $paths = [];
-        $valueSuffix = '';
 
+        $matches = [];
         foreach ($indexMappings as $indexMapping) {
             $storeNode = $this->node($nestedPath, $indexMapping['mappings'] ?? []);
-
-            foreach ($storeNode['properties'] ?? [] as $groupSegment => $groupNode) {
-                foreach ($segments as $keySegment => $keyLocales) {
-                    $candidates = $keyLocales ?? array_keys($groupNode['properties'] ?? []);
-
-                    foreach ($this->languageNodesToSearch($candidates, $locale) as $keyLocale) {
-                        $keyNode = $groupNode['properties'][$keyLocale]['properties'][$keySegment] ?? null;
-                        if ($keyNode === null) {
-                            continue;
-                        }
-
-                        if (isset($keyNode['properties'][self::VALUE_LEAF])) {
-                            $valueSuffix = '.' . self::VALUE_LEAF;
-                        }
-
-                        $paths[] = $nestedPath . '.' . $groupSegment . '.' . $keyLocale . '.' . $keySegment;
-                    }
-                }
-            }
+            $matches = [...$matches, ...$this->matchesInStore($storeNode, $segments, $locale)];
         }
 
-        if ($paths === []) {
+        if ($matches === []) {
             return null;
         }
 
-        if (count($paths) > $this->maxPaths) {
+        if (count($matches) > $this->maxPaths) {
             throw new InvalidArgumentException(sprintf(
                 'Classification store key `%s` of field `%s` is assigned to too many groups to be '
                 . 'filtered across all of them at once: it occupies %d addresses, the limit is %d. '
                 . 'Name a single group instead, or raise the limit.',
                 $addressed,
                 $storeField,
-                count($paths),
+                count($matches),
                 $this->maxPaths
             ));
         }
 
-        return new KeyPathSet($nestedPath, $paths, $valueSuffix);
+        return new KeyPathSet(
+            $nestedPath,
+            array_map(static fn (array $match): string => $nestedPath . '.' . $match['address'], $matches),
+            $this->valueSuffix($matches)
+        );
+    }
+
+    /**
+     * Every address the key occupies in one index, asked of each group the store node declares.
+     *
+     * @param array<string, string[]|null> $segments
+     *
+     * @return list<array{address: string, hasValueLeaf: bool}>
+     */
+    private function matchesInStore(?array $storeNode, array $segments, ?string $locale): array
+    {
+        $matches = [];
+        foreach ($storeNode[self::PROPERTIES] ?? [] as $groupSegment => $groupNode) {
+            $matches = [...$matches, ...$this->matchesInGroup((string) $groupSegment, $groupNode, $segments, $locale)];
+        }
+
+        return $matches;
+    }
+
+    /**
+     * The addresses one group holds, which is one per segment the name stands for and language
+     * node that segment is indexed under.
+     *
+     * @param array<string, string[]|null> $segments
+     *
+     * @return list<array{address: string, hasValueLeaf: bool}>
+     */
+    private function matchesInGroup(
+        string $groupSegment,
+        array $groupNode,
+        array $segments,
+        ?string $locale
+    ): array {
+        $matches = [];
+        foreach ($segments as $keySegment => $keyLocales) {
+            // a segment with no declared language nodes is looked for under every node of the group
+            $candidates = $keyLocales ?? array_keys($groupNode[self::PROPERTIES] ?? []);
+
+            foreach ($this->languageNodesToSearch($candidates, $locale) as $keyLocale) {
+                $keyNode = $groupNode[self::PROPERTIES][$keyLocale][self::PROPERTIES][$keySegment] ?? null;
+                if ($keyNode === null) {
+                    continue;
+                }
+
+                $matches[] = [
+                    'address' => $groupSegment . '.' . $keyLocale . '.' . $keySegment,
+                    'hasValueLeaf' => isset($keyNode[self::PROPERTIES][self::VALUE_LEAF]),
+                ];
+            }
+        }
+
+        return $matches;
+    }
+
+    /**
+     * The suffix below the key node that holds the comparable value, which one address declaring
+     * it settles for all of them: they are the same key.
+     *
+     * @param list<array{address: string, hasValueLeaf: bool}> $matches
+     */
+    private function valueSuffix(array $matches): string
+    {
+        foreach ($matches as $match) {
+            if ($match['hasValueLeaf']) {
+                return '.' . self::VALUE_LEAF;
+            }
+        }
+
+        return '';
     }
 
     /**
@@ -137,7 +193,7 @@ final readonly class KeyPathResolver implements KeyPathResolverInterface
     private function node(string $path, array $mapping): ?array
     {
         foreach (explode('.', $path) as $segment) {
-            $mapping = $mapping['properties'][$segment] ?? null;
+            $mapping = $mapping[self::PROPERTIES][$segment] ?? null;
             if (!is_array($mapping)) {
                 return null;
             }
