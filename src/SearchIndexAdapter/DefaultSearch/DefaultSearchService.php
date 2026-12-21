@@ -848,7 +848,10 @@ final class DefaultSearchService implements SearchIndexServiceInterface
         }
 
         if ($mappings) {
-            $body['mappings']['properties'] = $mappings;
+            $normalized = $this->stripEmptyArraysFromMapping($mappings);
+            if (!empty($normalized)) {
+                $body['mappings']['properties'] = $normalized;
+            }
         }
 
         $response = $this->client->createIndex(
@@ -904,7 +907,40 @@ final class DefaultSearchService implements SearchIndexServiceInterface
 
     public function putMapping(array $params): array
     {
+        if (isset($params['body']['properties'])) {
+            $normalized = $this->stripEmptyArraysFromMapping($params['body']['properties']);
+            if (!empty($normalized)) {
+                $params['body']['properties'] = $normalized;
+            } else {
+                unset($params['body']['properties']);
+            }
+        }
+
         return $this->client->putIndexMapping($params);
+    }
+
+    /**
+     * An empty PHP array is sent as a JSON list ("[]"), which OpenSearch 3 refuses where a mapping node is expected
+     * ("Expect the field config at the path ... should be a map"). Empty nodes carry nothing, so they are dropped.
+     */
+    private function stripEmptyArraysFromMapping(array $mapping): array
+    {
+        foreach ($mapping as $key => $value) {
+            if (is_array($value)) {
+                if (empty($value)) {
+                    unset($mapping[$key]);
+                } else {
+                    $result = $this->stripEmptyArraysFromMapping($value);
+                    if (empty($result)) {
+                        unset($mapping[$key]);
+                    } else {
+                        $mapping[$key] = $result;
+                    }
+                }
+            }
+        }
+
+        return $mapping;
     }
 
     public function getMapping(string $indexName): array
