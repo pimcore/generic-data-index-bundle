@@ -5,6 +5,30 @@ description: Version-specific upgrade instructions and breaking changes for the 
 
 # Upgrade Information
 
+## Upgrade to 2027.1.0
+
+### `deployment:reindex` checks all indices by default
+
+- [Commands] **BC break:** `generic-data-index:deployment:reindex` without index options now behaves like
+  `--all`. Before, it only compared the mapping checksum of the class definitions. Now it checks the class, data
+  object folder, asset and document indices for mapping, `index_settings` and data version changes, as
+  `--all` has done since 2026.3.5. A changed `index_settings` value, a changed predefined asset metadata definition,
+  valid languages from config files, `system_fields_settings`, `search_analyzer_attributes` or an
+  `ExtractMappingEvent` field of the asset, document or folder index then triggers a native reindex and a rebuild from
+  the database during the deployment, without any change to the pipeline. Plan the deployment time of large asset,
+  document or class indices accordingly, and run `generic-data-index:deployment:reindex --dry-run` first to see what
+  it would do.
+- [Commands] The first run only stores the baseline (mapping checksum, `index_settings` hash and data version) of the
+  indices that have none, without a reindex; see
+  [Other Index Changes](../02_Configuration/03_Index_Management.md#other-index-changes).
+- [Commands] **To keep the run limited to the class definition indices**, pass `--classes`. It checks the class
+  indices for mapping changes like before, and for `index_settings` and data version changes as well. A class
+  definition mapping change is applied as before in both cases.
+- [Commands] `--dry-run` no longer needs an index option: without one it prints the planned action for every index.
+- [Commands] The `@internal` command no longer takes a `ClassDefinitionReindexServiceInterface` in its constructor;
+  decorating or re-registering it with the old arguments needs the new constructor (`EnqueueServiceInterface`,
+  `DeploymentReindexServiceInterface`).
+
 ## Upgrade to 2026.4.0
 
 ### Requires Pimcore 2026.4

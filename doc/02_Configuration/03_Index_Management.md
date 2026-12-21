@@ -17,7 +17,7 @@ For an overview of which changes require a reindex, which of them are handled au
 | `generic-data-index:update:index` | Update index mappings and queue all elements for reindex from the database |
 | `generic-data-index:update:index -r` | Delete and recreate indices, then queue all elements |
 | `generic-data-index:reindex` | Native search engine reindex (odd/even copy of every index; queues a rebuild from the database only for indices whose copy left out fields, that had to be created empty, or whose mapping a custom index handler applied) |
-| `generic-data-index:deployment:reindex` | Update indices only for class definitions changed since the last deployment |
+| `generic-data-index:deployment:reindex` | Check all indices for mapping, `index_settings` and data version changes since the last deployment and update the ones that changed |
 | `generic-data-index:cleanup:unused-indices` | Delete managed indices not referenced by any alias (`-odd`/`-even` suffixes only) |
 | `generic-data-index:status` | Status of every index (complete, rebuilding with progress, copying, degraded, incomplete), queue depth and failed messages; `--wait` and `--check` for pipelines |
 
@@ -440,8 +440,9 @@ After updating class definitions during deployment, run:
 bin/console generic-data-index:deployment:reindex
 ```
 
-This updates the index structure for all class definitions modified since the last
-deployment and reindexes data objects for affected classes. On large indices, stop the
+This updates the index structure for all indices that changed since the last deployment
+(class definitions, data object folders, assets and documents) and reindexes the elements of the
+affected indices. On large indices, stop the
 messenger workers before `pimcore:deployment:classes-rebuild` and follow the
 [Deployment Procedure](./07_Operations_Guide.md#deployment-procedure).
 
@@ -483,17 +484,17 @@ bin/console generic-data-index:cleanup:unused-indices --min-age=3600
 
 ### Other Index Changes
 
-With index options the command also checks the data object folder, asset and document indices, and compares
-`index_settings` and data versions as well. This covers e.g. predefined asset metadata, valid languages from
-config files, `system_fields_settings`, `search_analyzer_attributes` and `ExtractMappingEvent` fields.
+The command checks the class, data object folder, asset and document indices for mapping, `index_settings` and data
+version changes. This covers e.g. predefined asset metadata, valid languages from config files,
+`system_fields_settings`, `search_analyzer_attributes` and `ExtractMappingEvent` fields.
 
 ```
-php bin/console generic-data-index:deployment:reindex --all
+php bin/console generic-data-index:deployment:reindex
 ```
 
 | Option | Checked indices |
 | --- | --- |
-| `--all` | All of the below |
+| none, or `--all` | All of the below |
 | `--classes` / `--folders` / `--assets` / `--documents` | Only the named indices |
 | `--dry-run` | Prints the planned action per index, changes nothing |
 

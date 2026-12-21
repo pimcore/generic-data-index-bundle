@@ -40,7 +40,7 @@ depends on the trigger:
 | Object brick added to or removed from a class | A messenger worker (Pimcore saves the class) | All objects of the class |
 | `pimcore:deployment:classes-rebuild` | A messenger worker, one message per changed class (every class with `-f`) | All objects of each changed class |
 | Valid languages changed in the system settings | One messenger worker: one message copies every class, asset and document index, one after the other | Every element |
-| `deployment:reindex`, with or without options | The console process | See [Which Trigger Does What](../03_Reindexing/README.md#which-trigger-does-what) |
+| `deployment:reindex` | The console process | See [Which Trigger Does What](../03_Reindexing/README.md#which-trigger-does-what) |
 | `update:index` | The console process, only if the in-place mapping update is rejected | Everything in scope |
 | `update:index -r` | No copy: the indices in scope are rebuilt empty, under the other `-odd`/`-even` name, and the alias is moved once the new mapping is accepted | Everything in scope |
 | `generic-data-index:reindex` | The console process, every class, asset and document index | See [Commands](../03_Reindexing/README.md#commands) |
@@ -123,7 +123,7 @@ before changing it in production (see [Copy Time](#copy-time)).
 `index_settings` apply to every index the bundle creates; there is no setting per index. Raising the number of shards
 for one large class raises it for every class, asset and document index, and the shard count of the cluster is the
 number of indices times shards times (1 + replicas). Settings only apply when an index is created:
-`deployment:reindex --all` copies the indices whose settings changed (see
+`deployment:reindex` copies the indices whose settings changed (see
 [Other Index Changes](./03_Index_Management.md#other-index-changes) for the first run, which only stores a baseline).
 
 The bundle creates the new index of a copy with the configured settings, including replicas, and submits one
@@ -274,8 +274,8 @@ Notes:
   unless a shared lock store is configured.
 - Step 4 runs as long as the copies. Set the timeout of the CI/CD job above your estimate, or run the command as a
   separate job whose output is kept.
-- With an index option (`--all`, `--classes`, …) a failing index doesn't stop the others; the command reports
-  "Finished with errors" and exits with a non-zero status. Without options, the first class that fails stops the run.
+- A failing index doesn't stop the others; the command reports "Finished with errors" and exits with a non-zero
+  status.
 - Search keeps working during the deployment: reads go to the old index until the alias of each index switches.
   The exception is a field type change whose existing values don't fit the new mapping and that the copy can't
   handle: then the index is recreated empty (see the [Reindexing Guide](../03_Reindexing/README.md)), and the class
@@ -351,7 +351,7 @@ Messenger: `bin/console messenger:stats` shows the messages waiting per transpor
 | The task could not be confirmed as cancelled | The new index is kept (`Keeping index` warning). | The next copy of the index cancels the leftover task and deletes the index. Remove it by hand only after the tasks API shows no task for it and no copy process is running; `cleanup:unused-indices` checks the age and the alias, not running tasks. |
 | The worker or console process was killed during the copy | The engine task keeps running; its new index stays. | The next copy of the index cancels the task. Check the tasks API before you start one by hand. |
 | Valid languages changed in the system settings, and a copy failed | The message fails like a class mapping message: it is retried 3 times (not at all when a copy ran out of its budget), then goes to the failed transport. The indices after the failing one are not updated in that run; the retry copies every index again. Two language messages never run at the same time: the second one waits for the first (lock `languages`), and a message of a save that a later save has replaced is skipped (`Skipping a language change that a later settings save has replaced`). The saves are recorded by the version with this change only: a save on a node that still runs the previous version during a rolling deployment can be skipped as well; run `deployment:reindex --all` after the deployment in that case. | Fix the cause, then retry the failed message (`messenger:failed:retry --transport=pimcore_generic_data_index_failed`), which copies every index again, or run `deployment:reindex --all`. Indices it reports with "no stored state yet" need `update:index` once (see [Other Index Changes](./03_Index_Management.md#other-index-changes)). Classes whose only language-dependent data is a localized classification store keep their checksum; rebuild them with `update:index -c <id>` (see [Languages](../03_Reindexing/README.md#languages)). |
-| `deployment:reindex` without options fails for one class | The classes after it are not processed in this run. | Fix the cause and run the command again, or use `--all`, which continues with the other indices. |
+| `deployment:reindex` fails for one index | The other indices are still processed in this run; the failed one is retried on the next run. | Fix the cause and run the command again. |
 
 :::warning
 
