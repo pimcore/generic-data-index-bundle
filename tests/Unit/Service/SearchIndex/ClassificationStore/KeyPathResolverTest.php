@@ -122,8 +122,48 @@ final class KeyPathResolverTest extends Unit
         ]));
 
         self::assertNotNull($result);
-        self::assertSame('.value', $result->getValueSuffix());
         self::assertSame([self::NESTED . '.groupA.default.keyA.value'], $result->getValuePaths());
+    }
+
+    /**
+     * A name can stand for several key configurations, and they need not be indexed alike: one
+     * group's key is a scalar and another's is an object. One suffix chosen for the whole result
+     * appends `.value` to the scalar address too, and that branch can then never match.
+     */
+    public function testTheComparableLeafIsSettledPerAddressRatherThanForTheWholeResult(): void
+    {
+        $resolver = $this->resolver(['keyA' => ['default']]);
+
+        $result = $resolver->resolve('AccessoryPart', self::STORE, 'length', null, $this->mapping([
+            'groupA' => ['default' => ['keyA' => []]],
+            'groupB' => ['default' => ['keyA' => ['value' => ['type' => 'double']]]],
+        ]));
+
+        self::assertNotNull($result);
+        self::assertSame(
+            [
+                self::NESTED . '.groupA.default.keyA',
+                self::NESTED . '.groupB.default.keyA.value',
+            ],
+            $result->getValuePaths()
+        );
+    }
+
+    /**
+     * The indices behind one alias declare the same group under the same name, so the same address
+     * is found once per index. It is one address a query is built against, and counting it twice
+     * refuses a search that emits a single field address.
+     */
+    public function testAnAddressTwoIndicesDeclareIsOneAddressAndCountsOnceAgainstTheLimit(): void
+    {
+        $resolver = $this->resolver(['keyA' => ['default']], maxPaths: 1);
+
+        $result = $resolver->resolve('AccessoryPart', self::STORE, 'length', null, $this->twoIndicesDeclaring([
+            'groupA' => ['default' => ['keyA' => []]],
+        ]));
+
+        self::assertNotNull($result);
+        self::assertSame([self::NESTED . '.groupA.default.keyA'], $result->getPaths());
     }
 
     public function testAKeyOccupyingMoreAddressesThanAQueryMayHoldIsRejected(): void
@@ -215,6 +255,14 @@ final class KeyPathResolverTest extends Unit
             ]),
             $maxPaths
         );
+    }
+
+    /** The same groups declared by two physical indices, as one alias's mappings read. */
+    private function twoIndicesDeclaring(array $groups): array
+    {
+        $index = $this->mapping($groups)['index_name'];
+
+        return ['index_one' => $index, 'index_two' => $index];
     }
 
     /** Builds the `[indexName => ['mappings' => …]]` shape the index mapping service returns. */

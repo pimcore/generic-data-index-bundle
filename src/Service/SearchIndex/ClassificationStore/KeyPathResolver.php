@@ -78,33 +78,62 @@ final readonly class KeyPathResolver implements KeyPathResolverInterface
     ): ?KeyPathSet {
         $nestedPath = FieldCategory::STANDARD_FIELDS->value . '.' . $storeField;
 
-        $matches = [];
-        foreach ($indexMappings as $indexMapping) {
-            $storeNode = $this->node($nestedPath, $indexMapping['mappings'] ?? []);
-            $matches = [...$matches, ...$this->matchesInStore($storeNode, $segments, $locale)];
-        }
-
-        if ($matches === []) {
+        $leafByAddress = $this->leafByAddress($nestedPath, $segments, $locale, $indexMappings);
+        if ($leafByAddress === []) {
             return null;
         }
 
-        if (count($matches) > $this->maxPaths) {
+        if (count($leafByAddress) > $this->maxPaths) {
             throw new InvalidArgumentException(sprintf(
                 'Classification store key `%s` of field `%s` is assigned to too many groups to be '
                 . 'filtered across all of them at once: it occupies %d addresses, the limit is %d. '
                 . 'Name a single group instead, or raise the limit.',
                 $addressed,
                 $storeField,
-                count($matches),
+                count($leafByAddress),
                 $this->maxPaths
             ));
         }
 
-        return new KeyPathSet(
-            $nestedPath,
-            array_map(static fn (array $match): string => $nestedPath . '.' . $match['address'], $matches),
-            $this->valueSuffix($matches)
-        );
+        $paths = [];
+        foreach ($leafByAddress as $address => $hasValueLeaf) {
+            $paths[$nestedPath . '.' . $address] = $hasValueLeaf ? '.' . self::VALUE_LEAF : '';
+        }
+
+        return new KeyPathSet($nestedPath, $paths);
+    }
+
+    /**
+     * Every address the key occupies across the searched indices, each with the suffix below it
+     * that holds the comparable value.
+     *
+     * The addresses are collected into a map rather than a list because the indices behind one
+     * alias declare the same group under the same name: an address two of them declare is one
+     * address a query is built against, and counting it twice would refuse a search that emits a
+     * single field address. An index declaring the value leaf settles it for that address alone -
+     * a name can stand for several key configurations, and one of them being object-valued says
+     * nothing about the others.
+     *
+     * @param array<string, string[]|null> $segments
+     *
+     * @return array<string, bool> address => whether it carries a `value` leaf
+     */
+    private function leafByAddress(
+        string $nestedPath,
+        array $segments,
+        ?string $locale,
+        array $indexMappings
+    ): array {
+        $leafByAddress = [];
+        foreach ($indexMappings as $indexMapping) {
+            $storeNode = $this->node($nestedPath, $indexMapping['mappings'] ?? []);
+            foreach ($this->matchesInStore($storeNode, $segments, $locale) as $match) {
+                $address = $match['address'];
+                $leafByAddress[$address] = ($leafByAddress[$address] ?? false) || $match['hasValueLeaf'];
+            }
+        }
+
+        return $leafByAddress;
     }
 
     /**
@@ -157,23 +186,6 @@ final readonly class KeyPathResolver implements KeyPathResolverInterface
         }
 
         return $matches;
-    }
-
-    /**
-     * The suffix below the key node that holds the comparable value, which one address declaring
-     * it settles for all of them: they are the same key.
-     *
-     * @param list<array{address: string, hasValueLeaf: bool}> $matches
-     */
-    private function valueSuffix(array $matches): string
-    {
-        foreach ($matches as $match) {
-            if ($match['hasValueLeaf']) {
-                return '.' . self::VALUE_LEAF;
-            }
-        }
-
-        return '';
     }
 
     /**

@@ -31,7 +31,7 @@ final class ClassificationStorePqlHandlerTest extends Unit
     public function testAKeyNameIsSplitIntoStoreFieldAndKey(): void
     {
         $seen = [];
-        $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.default.k']));
+        $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.default.k' => '']));
 
         $handler->tryBuild(QueryTokenType::T_EQ, 'technicalAttributes.length', 1111, [], $this->entity());
 
@@ -41,7 +41,7 @@ final class ClassificationStorePqlHandlerTest extends Unit
     public function testAThirdSegmentIsTakenAsTheLanguageNode(): void
     {
         $seen = [];
-        $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.de.k']));
+        $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.de.k' => '']));
 
         $handler->tryBuild(QueryTokenType::T_EQ, 'technicalAttributes.length.de', 1111, [], $this->entity());
 
@@ -61,7 +61,7 @@ final class ClassificationStorePqlHandlerTest extends Unit
     public function testASingleSegmentFieldNameIsNeverAStoreKey(): void
     {
         $seen = [];
-        $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.default.k']));
+        $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.default.k' => '']));
 
         self::assertNull($handler->tryBuild(QueryTokenType::T_EQ, 'id', 1111, [], $this->entity()));
         self::assertSame([], $seen, 'the resolver must not even be asked');
@@ -70,7 +70,7 @@ final class ClassificationStorePqlHandlerTest extends Unit
     public function testAFullyQualifiedIndexPathIsNeverAStoreKey(): void
     {
         $seen = [];
-        $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.default.k']));
+        $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.default.k' => '']));
 
         self::assertNull($handler->tryBuild(
             QueryTokenType::T_EQ,
@@ -85,7 +85,7 @@ final class ClassificationStorePqlHandlerTest extends Unit
     public function testWithoutAnEntityThereIsNoClassToResolveTheKeyAgainst(): void
     {
         $seen = [];
-        $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.default.k']));
+        $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.default.k' => '']));
 
         self::assertNull($handler->tryBuild(QueryTokenType::T_EQ, 'technicalAttributes.length', 1111, [], null));
         self::assertSame([], $seen, 'the resolver must not even be asked');

@@ -22,16 +22,22 @@ namespace Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Classificati
  * stays the caller's, the same way the sub-modifier of
  * {@see \Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\Filter\FieldType\ClassificationStoreFilter}
  * carries it rather than the group path.
+ *
+ * The suffix belongs to the address rather than to the set: a name can stand for several key
+ * configurations, and one of them being object-valued says nothing about the others. The set is
+ * therefore keyed by address, which also makes the same address found in two of the searched
+ * indices the one address it is.
  */
 final readonly class KeyPathSet
 {
     /**
-     * @param string[] $paths
+     * @param array<string, string> $paths every address the key occupies, mapped to the suffix
+     *                                     below it that holds the comparable value - empty for an
+     *                                     address that is the comparable value itself
      */
     public function __construct(
         private string $nestedPath,
         private array $paths,
-        private string $valueSuffix = '',
     ) {
     }
 
@@ -41,11 +47,11 @@ final readonly class KeyPathSet
     }
 
     /**
-     * @return string[]
+     * @return list<string>
      */
     public function getPaths(): array
     {
-        return $this->paths;
+        return array_keys($this->paths);
     }
 
     /**
@@ -56,7 +62,7 @@ final readonly class KeyPathSet
      * {@see \Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\Filter\FieldType\ClassificationStoreFilter}
      * is given it, which is what lets one sub-modifier be rendered against every group unchanged.
      *
-     * @return string[]
+     * @return list<string>
      */
     public function getPrefixes(): array
     {
@@ -67,39 +73,33 @@ final readonly class KeyPathSet
      * The key paths of each language node, keyed by that node.
      *
      * A node holds more than one path when the addressed name stands for several keys of the same
-     * group, and the same path twice when two of the searched indices declare it, so the paths and
-     * the nodes are not two lists to zip - this is what keeps them paired.
+     * group, so the paths and the nodes are not two lists to zip - this is what keeps them paired.
      *
      * @return array<string, list<string>>
      */
     public function getPathsByPrefix(): array
     {
         $pathsByPrefix = [];
-        foreach ($this->paths as $path) {
-            $prefix = substr($path, 0, (int) strrpos($path, '.'));
-            $pathsByPrefix[$prefix][$path] = true;
+        foreach ($this->getPaths() as $path) {
+            $pathsByPrefix[substr($path, 0, (int) strrpos($path, '.'))][] = $path;
         }
 
-        return array_map(
-            static fn (array $paths): array => array_keys($paths),
-            $pathsByPrefix
-        );
+        return $pathsByPrefix;
     }
 
     /**
-     * The suffix below the key node that holds the comparable value, empty for a key indexed as
-     * a scalar.
-     */
-    public function getValueSuffix(): string
-    {
-        return $this->valueSuffix;
-    }
-
-    /**
-     * @return string[]
+     * Each address extended by the suffix that holds its comparable value, which is what a
+     * comparison is built against.
+     *
+     * @return list<string>
      */
     public function getValuePaths(): array
     {
-        return array_map(fn (string $path): string => $path . $this->valueSuffix, $this->paths);
+        $valuePaths = [];
+        foreach ($this->paths as $path => $valueSuffix) {
+            $valuePaths[] = $path . $valueSuffix;
+        }
+
+        return $valuePaths;
     }
 }

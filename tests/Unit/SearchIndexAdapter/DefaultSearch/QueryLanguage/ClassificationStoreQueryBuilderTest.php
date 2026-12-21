@@ -124,6 +124,6 @@ final class ClassificationStoreQueryBuilderTest extends Unit
             new PqlAdapter($this->makeEmpty(SubQueriesProcessorInterface::class), [], [], [])
         );
 
-        return $builder->build($operator, new KeyPathSet(self::NESTED, [self::PATH_A, self::PATH_B]), $value);
+        return $builder->build($operator, new KeyPathSet(self::NESTED, [self::PATH_A => '', self::PATH_B => '']), $value);
     }
 }

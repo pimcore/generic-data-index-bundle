@@ -17,9 +17,12 @@ use Codeception\Test\Unit;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\ClassificationStore\KeyPathSet;
 
 /**
- * A language node holds as many key paths as the addressed name stands for keys there, and the
- * same path twice when two searched indices declare it. Paths and nodes are therefore not two
- * lists of the same length, and a caller that needs both must read them paired.
+ * A language node holds as many key paths as the addressed name stands for keys there. Paths and
+ * nodes are therefore not two lists of the same length, and a caller that needs both must read
+ * them paired.
+ *
+ * Each address carries its own comparable leaf, because the key configurations one name stands
+ * for need not be indexed alike.
  *
  * @internal
  */
@@ -30,9 +33,9 @@ final class KeyPathSetTest extends Unit
     public function testEveryKeyOfALanguageNodeIsKeptUnderThatNode(): void
     {
         $set = new KeyPathSet(self::NESTED, [
-            self::NESTED . '.dimensions.default.keyA',
-            self::NESTED . '.dimensions.default.keyB',
-            self::NESTED . '.rims.default.keyA',
+            self::NESTED . '.dimensions.default.keyA' => '',
+            self::NESTED . '.dimensions.default.keyB' => '',
+            self::NESTED . '.rims.default.keyA' => '',
         ]);
 
         self::assertSame(
@@ -47,25 +50,32 @@ final class KeyPathSetTest extends Unit
         );
     }
 
-    public function testAPathDeclaredByTwoIndicesIsOneAddress(): void
+    /**
+     * The set is keyed by address, so an address two of the searched indices declare cannot be
+     * carried twice - and the comparable leaf of one address says nothing about the next.
+     */
+    public function testEachAddressCarriesItsOwnComparableLeaf(): void
     {
         $set = new KeyPathSet(self::NESTED, [
-            self::NESTED . '.dimensions.default.keyA',
-            self::NESTED . '.dimensions.default.keyA',
+            self::NESTED . '.dimensions.default.keyA' => '.value',
+            self::NESTED . '.rims.default.keyA' => '',
         ]);
 
         self::assertSame(
-            [self::NESTED . '.dimensions.default' => [self::NESTED . '.dimensions.default.keyA']],
-            $set->getPathsByPrefix()
+            [
+                self::NESTED . '.dimensions.default.keyA.value',
+                self::NESTED . '.rims.default.keyA',
+            ],
+            $set->getValuePaths()
         );
     }
 
     public function testTheLanguageNodesAreTheKeysOfThatPairing(): void
     {
         $set = new KeyPathSet(self::NESTED, [
-            self::NESTED . '.dimensions.default.keyA',
-            self::NESTED . '.dimensions.default.keyB',
-            self::NESTED . '.rims.default.keyA',
+            self::NESTED . '.dimensions.default.keyA' => '',
+            self::NESTED . '.dimensions.default.keyB' => '',
+            self::NESTED . '.rims.default.keyA' => '',
         ]);
 
         self::assertSame(

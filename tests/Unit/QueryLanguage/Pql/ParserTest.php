@@ -587,8 +587,8 @@ final class ParserTest extends Unit
         $lexer->setQuery('technicalAttributes.length = 1111');
 
         $result = $this->createParser(new KeyPathSet('standard_fields.technicalAttributes', [
-            'standard_fields.technicalAttributes.groupA.default.keyA',
-            'standard_fields.technicalAttributes.groupB.default.keyA',
+            'standard_fields.technicalAttributes.groupA.default.keyA' => '',
+            'standard_fields.technicalAttributes.groupB.default.keyA' => '',
         ]))
             ->apply(
                 'technicalAttributes.length = 1111',

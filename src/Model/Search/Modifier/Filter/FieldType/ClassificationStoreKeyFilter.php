@@ -35,6 +35,11 @@ use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\SearchModifierIn
  * four channels - and they are one condition on one group: a group satisfies the filter only by
  * satisfying all of them, never by one group answering for another.
  *
+ * A sub-modifier's own field name names the key in its first segment and, in the rest, whatever
+ * it reads below the key - `<key>.value` for a quantity value. The first segment is replaced by
+ * each address the key resolved to, so a caller holding a name rather than an index segment
+ * writes the name there, and a name standing for several keys of one group is asked of each.
+ *
  * A key assigned across a very large store occupies more addresses than one query may hold; the
  * search then fails with an explanatory exception rather than silently, and the limit is the
  * `classification_store_max_filter_paths` search setting.

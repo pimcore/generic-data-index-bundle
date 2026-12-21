@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 namespace Pimcore\Bundle\GenericDataIndexBundle\Service\Search\SearchService;
 
+use Pimcore\Bundle\GenericDataIndexBundle\Exception\InvalidArgumentException;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Interfaces\SearchInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\ClassificationStore\KeyPathSet;
 
@@ -24,6 +25,10 @@ interface SearchKeyPathResolverInterface
     /**
      * Exactly one of $keyName and $keySegment addresses the key; a segment is preferred where the
      * caller has one, because it is the address itself rather than a name to look up.
+     *
+     * @throws InvalidArgumentException when the key is named on a search that names no class, in
+     *                                  which store the name would be looked up, or when it
+     *                                  occupies more addresses than one query may hold
      */
     public function resolveForSearch(
         SearchInterface $search,

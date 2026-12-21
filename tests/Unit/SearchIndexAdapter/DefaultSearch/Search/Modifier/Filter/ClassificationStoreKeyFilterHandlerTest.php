@@ -55,6 +55,15 @@ final class ClassificationStoreKeyFilterHandlerTest extends Unit
 
     private const KEY_SEGMENT = 'keyA';
 
+    /** A second key of the same group, which one key name can also stand for. */
+    private const OTHER_KEY_SEGMENT = 'keyB';
+
+    private const KEY_NAME = 'length';
+
+    private const PATH_A = self::PREFIX_A . '.' . self::KEY_SEGMENT;
+
+    private const OTHER_PATH_A = self::PREFIX_A . '.' . self::OTHER_KEY_SEGMENT;
+
     public function testSeveralConditionsAreAndedWithinEachGroupRatherThanAcrossGroups(): void
     {
         $filter = ClassificationStoreKeyFilter::bySegment(
@@ -225,7 +234,7 @@ final class ClassificationStoreKeyFilterHandlerTest extends Unit
         // the two lists must not be zipped, they must be paired.
         $query = $this->handle($filter, [
             self::PREFIX_A . '.' . self::KEY_SEGMENT,
-            self::PREFIX_A . '.keyB',
+            self::OTHER_PATH_A,
             self::PREFIX_B . '.' . self::KEY_SEGMENT,
         ]);
 
@@ -234,13 +243,61 @@ final class ClassificationStoreKeyFilterHandlerTest extends Unit
                 ['bool' => [
                     'should' => [
                         ['exists' => ['field' => self::PREFIX_A . '.' . self::KEY_SEGMENT]],
-                        ['exists' => ['field' => self::PREFIX_A . '.keyB']],
+                        ['exists' => ['field' => self::OTHER_PATH_A]],
                     ],
                     'minimum_should_match' => 1,
                 ]],
                 $this->expectedExists(self::PREFIX_B),
             ],
             $query['bool']['filter']['nested']['query']['bool']['should']
+        );
+    }
+
+    /**
+     * A name can stand for several keys of one group, and the condition has to be asked of each
+     * address it resolved to. Rendered once against the language node, it carries the single key
+     * the caller named in the sub-modifier's own field name and can never match the other - while
+     * the "holds a value" half of the ALL scope already sees it, so the two halves disagree.
+     */
+    public function testANameStandingForTwoKeysOfOneGroupIsAskedOfBothOfThem(): void
+    {
+        $filter = ClassificationStoreKeyFilter::byName('store', self::KEY_NAME, new BooleanFilter(self::KEY_NAME, true));
+
+        self::assertSame(
+            $this->expectedNested([
+                $this->expectedAnyOf([
+                    $this->expectedTerm(self::PATH_A),
+                    $this->expectedTerm(self::OTHER_PATH_A),
+                ]),
+            ]),
+            $this->handle($filter, [self::PATH_A, self::OTHER_PATH_A])
+        );
+    }
+
+    public function testUnderAllAGroupIsJudgedOnEveryKeyItsValueGuardCovers(): void
+    {
+        $filter = ClassificationStoreKeyFilter::byName(
+            'store',
+            self::KEY_NAME,
+            new BooleanFilter(self::KEY_NAME, true),
+            null,
+            ClassificationStoreGroupScope::ALL
+        );
+
+        $query = $this->handle($filter, [self::PATH_A, self::OTHER_PATH_A]);
+
+        $holdsAValue = $this->expectedAnyOf([
+            ['exists' => ['field' => self::PATH_A]],
+            ['exists' => ['field' => self::OTHER_PATH_A]],
+        ]);
+        $matches = $this->expectedAnyOf([
+            $this->expectedTerm(self::PATH_A),
+            $this->expectedTerm(self::OTHER_PATH_A),
+        ]);
+
+        self::assertSame(
+            [['bool' => ['must' => [$holdsAValue], 'must_not' => [$matches]]]],
+            $query['bool']['must_not']['nested']['query']['bool']['should']
         );
     }
 
@@ -273,6 +330,17 @@ final class ClassificationStoreKeyFilterHandlerTest extends Unit
                 'query' => ['bool' => ['should' => $branches, 'minimum_should_match' => 1]],
             ],
         ];
+    }
+
+    /** The disjunction over whatever is listed, which is how the handler ORs branches. */
+    private function expectedAnyOf(array $branches): array
+    {
+        return ['bool' => ['should' => $branches, 'minimum_should_match' => 1]];
+    }
+
+    private function expectedTerm(string $path): array
+    {
+        return ['term' => [$path => true]];
     }
 
     private function expectedExists(string $prefix): array
@@ -341,13 +409,15 @@ final class ClassificationStoreKeyFilterHandlerTest extends Unit
         $fieldNameTransformation = $this->createMock(SearchPqlFieldNameTransformationServiceInterface::class);
         $fieldNameTransformation->method('transformFieldnameForSearch')->willReturnArgument(1);
 
+        $paths = $keyPaths ?? [
+            self::PREFIX_A . '.' . self::KEY_SEGMENT,
+            self::PREFIX_B . '.' . self::KEY_SEGMENT,
+        ];
+
         $keyPathResolver = $this->createMock(SearchKeyPathResolverInterface::class);
         $keyPathResolver->method('resolveForSearch')->willReturn(new KeyPathSet(
             self::NESTED,
-            $keyPaths ?? [
-                self::PREFIX_A . '.' . self::KEY_SEGMENT,
-                self::PREFIX_B . '.' . self::KEY_SEGMENT,
-            ]
+            array_fill_keys($paths, '')
         ));
 
         return new NestedTypeFilters(

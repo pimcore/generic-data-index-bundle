@@ -72,10 +72,11 @@ final readonly class BasicFilters
     public function getNumberQuery(
         IntegerFilter|NumberFilter $filter,
         ?string $prefix = null,
-        ?SearchInterface $search = null
+        ?SearchInterface $search = null,
+        ?string $resolvedFieldName = null
     ): TermFilter {
-        $fieldName = $filter->getFieldName();
-        if ($prefix) {
+        $fieldName = $resolvedFieldName ?? $filter->getFieldName();
+        if ($prefix && $resolvedFieldName === null) {
             $fieldName = $prefix . '.' . $fieldName;
         }
         if ($search && $filter->isPqlFieldNameResolutionEnabled()) {
@@ -103,10 +104,11 @@ final readonly class BasicFilters
     public function getBooleanQuery(
         BooleanFilter $booleanFilter,
         ?string $prefix = null,
-        ?SearchInterface $search = null
+        ?SearchInterface $search = null,
+        ?string $resolvedFieldName = null
     ): BoolExistsQuery|TermFilter {
-        $fieldName = $booleanFilter->getFieldName();
-        if ($prefix) {
+        $fieldName = $resolvedFieldName ?? $booleanFilter->getFieldName();
+        if ($prefix && $resolvedFieldName === null) {
             $fieldName = $prefix . '.' . $fieldName;
         }
         if ($search && $booleanFilter->isPqlFieldNameResolutionEnabled()) {

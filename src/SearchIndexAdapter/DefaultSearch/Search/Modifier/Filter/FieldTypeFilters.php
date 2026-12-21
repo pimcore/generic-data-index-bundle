@@ -54,10 +54,11 @@ final readonly class FieldTypeFilters
     public function getDateFilterQuery(
         DateFilter $dateFilter,
         ?string $prefix = null,
-        ?SearchInterface $search = null
+        ?SearchInterface $search = null,
+        ?string $resolvedFieldName = null
     ): DateFilterQuery {
-        $fieldName = $dateFilter->getField();
-        if ($prefix) {
+        $fieldName = $resolvedFieldName ?? $dateFilter->getField();
+        if ($prefix && $resolvedFieldName === null) {
             $fieldName = $prefix . '.' . $fieldName;
         }
         if ($search && $dateFilter->isPqlFieldNameResolutionEnabled()) {
@@ -88,10 +89,11 @@ final readonly class FieldTypeFilters
     public function getTimeFilterQuery(
         TimeFilter $timeFilter,
         ?string $prefix = null,
-        ?SearchInterface $search = null
+        ?SearchInterface $search = null,
+        ?string $resolvedFieldName = null
     ): TimeFilterQuery {
-        $fieldName = $timeFilter->getField();
-        if ($prefix) {
+        $fieldName = $resolvedFieldName ?? $timeFilter->getField();
+        if ($prefix && $resolvedFieldName === null) {
             $fieldName = $prefix . '.' . $fieldName;
         }
         if ($search && $timeFilter->isPqlFieldNameResolutionEnabled()) {
@@ -119,10 +121,11 @@ final readonly class FieldTypeFilters
     public function getMultiSelectQuery(
         MultiSelectFilter $multiSelectFilter,
         ?string $prefix = null,
-        ?SearchInterface $search = null
+        ?SearchInterface $search = null,
+        ?string $resolvedFieldName = null
     ): MultiBoolQuery|TermsFilterQuery {
-        $fieldName = $multiSelectFilter->getField();
-        if ($prefix) {
+        $fieldName = $resolvedFieldName ?? $multiSelectFilter->getField();
+        if ($prefix && $resolvedFieldName === null) {
             $fieldName = $prefix . '.' . $fieldName;
         }
         if ($search && $multiSelectFilter->isPqlFieldNameResolutionEnabled()) {
@@ -182,14 +185,15 @@ final readonly class FieldTypeFilters
     public function getBooleanMultiSelectFilter(
         BooleanMultiSelectFilter $filter,
         ?string $prefix = null,
-        ?SearchInterface $search = null
+        ?SearchInterface $search = null,
+        ?string $resolvedFieldName = null
     ): null|BoolExistsQuery|MultiBoolQuery|TermsFilterQuery {
         if (count($filter->getValues()) === 0) {
             return null;
         }
 
-        $fieldName = $filter->getField();
-        if ($prefix) {
+        $fieldName = $resolvedFieldName ?? $filter->getField();
+        if ($prefix && $resolvedFieldName === null) {
             $fieldName = $prefix . '.' . $fieldName;
         }
 
@@ -221,10 +225,11 @@ final readonly class FieldTypeFilters
     public function getNumberRangeFilter(
         NumberRangeFilter $numberRangeFilter,
         ?string $prefix = null,
-        ?SearchInterface $search = null
+        ?SearchInterface $search = null,
+        ?string $resolvedFieldName = null
     ): QueryFilter {
-        $fieldName = $numberRangeFilter->getField();
-        if ($prefix) {
+        $fieldName = $resolvedFieldName ?? $numberRangeFilter->getField();
+        if ($prefix && $resolvedFieldName === null) {
             $fieldName = $prefix . '.' . $fieldName;
         }
         if ($search && $numberRangeFilter->isPqlFieldNameResolutionEnabled()) {
