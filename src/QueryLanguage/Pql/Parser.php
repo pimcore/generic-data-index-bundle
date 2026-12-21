@@ -20,6 +20,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\ParseResult;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\ParseResultSubQuery;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\IndexEntity;
 use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\ParserInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\QueryLanguage\ClassificationStorePqlHandler;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\QueryLanguage\PqlAdapterInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexEntityServiceInterface;
 
@@ -65,17 +66,25 @@ final class Parser implements ParserInterface
         /** @var Token[] */
         private readonly array $tokens = [],
         private readonly array $indexMapping = [],
+        private readonly ?ClassificationStorePqlHandler $classificationStoreHandler = null,
+        private readonly ?IndexEntity $indexEntity = null,
     ) {
     }
 
-    public function apply(string $query, array $tokens, array $indexMapping): ParserInterface
-    {
+    public function apply(
+        string $query,
+        array $tokens,
+        array $indexMapping,
+        ?IndexEntity $indexEntity = null
+    ): ParserInterface {
         return new Parser(
             $this->pqlAdapter,
             $this->indexEntityService,
             $query,
             $tokens,
-            $indexMapping
+            $indexMapping,
+            $this->classificationStoreHandler,
+            $indexEntity
         );
     }
 
@@ -227,8 +236,6 @@ final class Parser implements ParserInterface
             $this->throwParsingException(QueryTokenType::class, get_debug_type($operatorTokenType));
         }
 
-        $field = $this->handleFieldName($fieldToken, $field, $this->indexMapping, null);
-
         /** @var QueryTokenType $operatorTokenType */
         $value = $valueToken->isA(...self::NUMERIC_TOKENS)
             ? $this->stringToNumber($valueToken->value)
@@ -239,6 +246,22 @@ final class Parser implements ParserInterface
 
         $value = $valueToken->isA(QueryTokenType::T_EMPTY) ?
             QueryTokenType::T_EMPTY : $value;
+
+        // a classification store key is an address of its own, resolved before the field name
+        // resolution that would reject it for not existing under any single group
+        $storeQuery = $this->classificationStoreHandler?->tryBuild(
+            $operatorTokenType,
+            $field,
+            $value,
+            $this->indexMapping,
+            $this->indexEntity
+        );
+
+        if ($storeQuery !== null) {
+            return $storeQuery;
+        }
+
+        $field = $this->handleFieldName($fieldToken, $field, $this->indexMapping, null);
 
         return $this->pqlAdapter->translateOperatorToSearchQuery($operatorTokenType, $field, $value);
     }

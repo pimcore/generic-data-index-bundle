@@ -18,6 +18,7 @@ use InvalidArgumentException;
 use Pimcore\Bundle\GenericDataIndexBundle\MessageHandler\DispatchQueueMessagesHandler;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\DefaultSearchService;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\SearchIndexServiceInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\ClassificationStore\KeyPathResolverInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Deployment\DeploymentReindexServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Deployment\IndexStateServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexService\IndexLockInterface;
@@ -128,6 +129,13 @@ class PimcoreGenericDataIndexExtension extends Extension implements PrependExten
             \Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\CalculatedFieldsIndexModeResolverInterface::class
         );
         $resolverDefinition->setArgument('$configuredMode', $indexSettings['calculated_fields_index_mode']);
+
+        $container
+            ->getDefinition(KeyPathResolverInterface::class)
+            ->setArgument(
+                '$maxPaths',
+                $indexSettings['search_settings']['classification_store_max_filter_paths']
+            );
 
         $this->registerSearchClient($container, $indexSettings['client_params']);
 
