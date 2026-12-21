@@ -153,7 +153,10 @@ final class SubQueriesProcessorTest extends Unit
 
     private function user(bool $admin): User
     {
-        return $this->make(User::class, ['isAdmin' => $admin]);
+        $user = new User();
+        $user->setAdmin($admin);
+
+        return $user;
     }
 
     private function subQuery(): ParseResultSubQuery
