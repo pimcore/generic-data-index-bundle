@@ -680,14 +680,18 @@ final class ParserTest extends Unit
     public function testParseErrorInAsFieldName(): void
     {
         $this->expectException(ParsingException::class);
-        $this->expectExceptionMessage('Expected a field name, found `in`. Reserved keywords cannot be used as field name.');
+        $this->expectExceptionMessage(
+            'Expected a field name, found `in`. Reserved keywords cannot be used as field name.'
+        );
         $this->parseQuery('in = 5');
     }
 
     public function testParseErrorInAsFirstSegmentOfFieldName(): void
     {
         $this->expectException(ParsingException::class);
-        $this->expectExceptionMessage('Expected a field name, found `in`. Reserved keywords cannot be used as field name.');
+        $this->expectExceptionMessage(
+            'Expected a field name, found `in`. Reserved keywords cannot be used as field name.'
+        );
         $this->parseQuery('in.de = 5');
     }
 

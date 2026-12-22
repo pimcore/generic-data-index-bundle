@@ -275,8 +275,11 @@ final class Parser implements ParserInterface
      *
      * @throws ParsingException
      */
-    private function parseInComparison(array &$subQueries, Token $fieldToken, Token $operatorToken): array|ParseResultSubQuery
-    {
+    private function parseInComparison(
+        array &$subQueries,
+        Token $fieldToken,
+        Token $operatorToken
+    ): array|ParseResultSubQuery {
         $valueTokens = $this->parseValueList($operatorToken);
 
         if ($fieldToken->isA(QueryTokenType::T_RELATION_FIELD)) {
@@ -305,7 +308,10 @@ final class Parser implements ParserInterface
     {
         $token = $this->currentToken();
         if (!$token || !$token->isA(QueryTokenType::T_LPAREN)) {
-            $this->throwParsingException('token type `' . QueryTokenType::T_LPAREN->value . '`', '`' . ($token->value ?? 'null') . '`');
+            $this->throwParsingException(
+                'token type `' . QueryTokenType::T_LPAREN->value . '`',
+                '`' . ($token->value ?? 'null') . '`'
+            );
         }
 
         $valueTokens = [];

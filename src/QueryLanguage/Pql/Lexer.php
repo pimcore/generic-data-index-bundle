@@ -160,7 +160,7 @@ class Lexer extends AbstractLexer implements LexerInterface
 
     private function normalizeKeyword(string $value): string
     {
-        return preg_replace('/\s+/', ' ', strtolower($value)) ?? '';
+        return preg_replace('/\s+/u', ' ', strtolower($value)) ?? '';
     }
 
     private function isIntegerString(string $value): bool
