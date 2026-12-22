@@ -255,7 +255,7 @@ between data types that share an index type. The class icon is updated in the in
 
 | Index type | Data types that share it (switching between them needs no reindex) |
 | --- | --- |
-| Text + keyword | input, textarea, wysiwyg, select, multiselect, country, countrymultiselect, language, languagemultiselect, password, user, firstname, lastname, email, gender |
+| Text + keyword | input, textarea, wysiwyg, select, multiselect, country, countrymultiselect, language, languagemultiselect, user, firstname, lastname, email, gender |
 | Numeric (`double`, or `long` with the integer option) | numeric, slider |
 | Boolean | checkbox, booleanSelect |
 | Relation | manyToOneRelation, manyToManyRelation, manyToManyObjectRelation, reverseObjectRelation |
@@ -263,8 +263,8 @@ between data types that share an index type. The class icon is updated in the in
 | Geo point | geopoint, geopolygon, geopolyline |
 | Own type each | date, datetime, dateRange, time, quantityValue, inputQuantityValue, quantityValueRange, numericRange, rgbaColor, geobounds, urlSlug, link, consent, image, hotspotimage, imageGallery, externalImage, video, table, structuredTable, block, localizedfields, fieldcollections, objectbricks, classificationstore, calculatedValue (typed by its element type) |
 
-Data types not in this table (for example encrypted fields) are not indexed; adding or removing them doesn't change
-the mapping.
+Data types not in this table (for example encrypted fields and password fields) are not indexed; adding or removing
+them doesn't change the mapping.
 
 ### Deployments
 
