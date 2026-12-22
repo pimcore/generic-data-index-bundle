@@ -77,6 +77,10 @@ manufacturer:Company.country
 
 The entity name can be either 'Asset', 'Document' or the name of the data object class.
 
+If the search has a user set, relation filters respect the permissions of that user: the related elements only match
+if the user has the element type permission (`assets`, `documents` or `objects`) and the `view` permission in their
+workspaces. Admin users and searches without a user are not restricted.
+
 ### Field Names
 
 The field names are named and structured the same way as in the search index. Nested field names are supported with a dot ('.') notation.
