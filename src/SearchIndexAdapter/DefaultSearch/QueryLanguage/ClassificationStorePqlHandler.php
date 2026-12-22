@@ -40,7 +40,7 @@ final readonly class ClassificationStorePqlHandler
     }
 
     /**
-     * The addresses the name occupies, or null when it is not a store key at all.
+     * The addresses occupied by the name, or null when it is not a store key at all.
      *
      * Resolution is a question about the NAME - the mapping and the class answer it, the compared
      * value takes no part in it - so a caller comparing one name against several values asks this
