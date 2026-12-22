@@ -17,7 +17,6 @@ services:
             - { name: "pimcore.generic_data_index.data-object.search_index_field_definition", type: "countrymultiselect" }
             - { name: "pimcore.generic_data_index.data-object.search_index_field_definition", type: "language" }
             - { name: "pimcore.generic_data_index.data-object.search_index_field_definition", type: "languagemultiselect" }
-            - { name: "pimcore.generic_data_index.data-object.search_index_field_definition", type: "password" }
             - { name: "pimcore.generic_data_index.data-object.search_index_field_definition", type: "user" }
             - { name: "pimcore.generic_data_index.data-object.search_index_field_definition", type: "firstname" }
             - { name: "pimcore.generic_data_index.data-object.search_index_field_definition", type: "lastname" }
