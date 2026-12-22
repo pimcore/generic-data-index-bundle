@@ -151,6 +151,16 @@ description: Version-specific upgrade instructions and breaking changes for the 
   update) and `IndexLockInterface` (new method `runIfFree()`, a variant of `run()` that does not wait for a lock
   another process holds) have a new method each: custom implementations or decorators of them must add them.
 
+## Upgrade to 2026.4.1
+- [Indexing] Data object password fields are no longer indexed: no search index adapter is registered for the
+  `password` type any more, so these fields are left out of the index mapping and the index documents (top level,
+  localized fields, blocks, field collections, object bricks and classification stores), like encrypted fields.
+  Filtering or sorting on a password field via the search or PQL no longer matches anything. Indices of existing
+  installations still contain the values written before, so reindex the affected classes after the update:
+  `bin/console generic-data-index:deployment:reindex` reindexes the classes whose mapping changed; for password keys
+  in classification stores, or when in doubt, run `bin/console generic-data-index:update:index` for a full reindex.
+  Registering an own search index adapter for the `password` type puts the stored values into the index again.
+
 ## Upgrade to 2026.3.7
 - [Indexing] `deployment:reindex` and a class save create the index of a class that has a stored mapping checksum but no
   index (before, the run skipped the class and failed on the missing index). `ClassDefinitionReindexService` takes a
