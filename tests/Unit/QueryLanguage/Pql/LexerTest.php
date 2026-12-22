@@ -326,6 +326,60 @@ final class LexerTest extends Unit
                 ['type' => QueryTokenType::T_STRING, 'value' => '!='],
                 ['type' => QueryTokenType::T_RPAREN, 'value' => ')'],
             ],
+            'likes = 5' => [
+                ['type' => QueryTokenType::T_FIELDNAME, 'value' => 'likes'],
+                ['type' => QueryTokenType::T_EQ, 'value' => '='],
+                ['type' => QueryTokenType::T_INTEGER, 'value' => '5'],
+            ],
+            'nullable = 5' => [
+                ['type' => QueryTokenType::T_FIELDNAME, 'value' => 'nullable'],
+                ['type' => QueryTokenType::T_EQ, 'value' => '='],
+                ['type' => QueryTokenType::T_INTEGER, 'value' => '5'],
+            ],
+            'emptyish = 5' => [
+                ['type' => QueryTokenType::T_FIELDNAME, 'value' => 'emptyish'],
+                ['type' => QueryTokenType::T_EQ, 'value' => '='],
+                ['type' => QueryTokenType::T_INTEGER, 'value' => '5'],
+            ],
+            'intake = 5' => [
+                ['type' => QueryTokenType::T_FIELDNAME, 'value' => 'intake'],
+                ['type' => QueryTokenType::T_EQ, 'value' => '='],
+                ['type' => QueryTokenType::T_INTEGER, 'value' => '5'],
+            ],
+            'liked.de = "x"' => [
+                ['type' => QueryTokenType::T_FIELDNAME, 'value' => 'liked.de'],
+                ['type' => QueryTokenType::T_EQ, 'value' => '='],
+                ['type' => QueryTokenType::T_STRING, 'value' => 'x'],
+            ],
+            'description.in = "x"' => [
+                ['type' => QueryTokenType::T_FIELDNAME, 'value' => 'description.in'],
+                ['type' => QueryTokenType::T_EQ, 'value' => '='],
+                ['type' => QueryTokenType::T_STRING, 'value' => 'x'],
+            ],
+            'innovation = 5' => [
+                ['type' => QueryTokenType::T_FIELDNAME, 'value' => 'innovation'],
+                ['type' => QueryTokenType::T_EQ, 'value' => '='],
+                ['type' => QueryTokenType::T_INTEGER, 'value' => '5'],
+            ],
+            'my_field NOT  LIKE "foo*"' => [
+                ['type' => QueryTokenType::T_FIELDNAME, 'value' => 'my_field'],
+                ['type' => QueryTokenType::T_NOT_LIKE, 'value' => 'NOT  LIKE'],
+                ['type' => QueryTokenType::T_STRING, 'value' => 'foo*'],
+            ],
+            'color IN ("red", 5)' => [
+                ['type' => QueryTokenType::T_FIELDNAME, 'value' => 'color'],
+                ['type' => QueryTokenType::T_IN, 'value' => 'IN'],
+                ['type' => QueryTokenType::T_LPAREN, 'value' => '('],
+                ['type' => QueryTokenType::T_STRING, 'value' => 'red'],
+                ['type' => QueryTokenType::T_COMMA, 'value' => ','],
+                ['type' => QueryTokenType::T_INTEGER, 'value' => '5'],
+                ['type' => QueryTokenType::T_RPAREN, 'value' => ')'],
+            ],
+            'color = "a,b"' => [
+                ['type' => QueryTokenType::T_FIELDNAME, 'value' => 'color'],
+                ['type' => QueryTokenType::T_EQ, 'value' => '='],
+                ['type' => QueryTokenType::T_STRING, 'value' => 'a,b'],
+            ],
         ];
 
         foreach ($testCases as $testCase => $expected) {

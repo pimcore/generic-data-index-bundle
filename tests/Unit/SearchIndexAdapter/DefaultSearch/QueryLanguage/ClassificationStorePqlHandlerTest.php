@@ -14,7 +14,6 @@ declare(strict_types=1);
 namespace Pimcore\Bundle\GenericDataIndexBundle\Tests\Unit\SearchIndexAdapter\DefaultSearch\QueryLanguage;
 
 use Codeception\Test\Unit;
-use Pimcore\Bundle\GenericDataIndexBundle\Enum\QueryLanguage\QueryTokenType;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\IndexEntity;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\QueryLanguage\ClassificationStorePqlHandler;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\QueryLanguage\ClassificationStoreQueryBuilder;
@@ -33,7 +32,7 @@ final class ClassificationStorePqlHandlerTest extends Unit
         $seen = [];
         $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.default.k' => '']));
 
-        $handler->tryBuild(QueryTokenType::T_EQ, 'technicalAttributes.length', 1111, [], $this->entity());
+        $handler->tryResolve('technicalAttributes.length', [], $this->entity());
 
         self::assertSame(['AccessoryPart', 'technicalAttributes', 'length', null], $seen);
     }
@@ -43,7 +42,7 @@ final class ClassificationStorePqlHandlerTest extends Unit
         $seen = [];
         $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.de.k' => '']));
 
-        $handler->tryBuild(QueryTokenType::T_EQ, 'technicalAttributes.length.de', 1111, [], $this->entity());
+        $handler->tryResolve('technicalAttributes.length.de', [], $this->entity());
 
         self::assertSame(['AccessoryPart', 'technicalAttributes', 'length', 'de'], $seen);
     }
@@ -54,7 +53,7 @@ final class ClassificationStorePqlHandlerTest extends Unit
         $handler = $this->handler($seen, null);
 
         self::assertNull(
-            $handler->tryBuild(QueryTokenType::T_EQ, 'technicalAttributes.nosuchkey', 1111, [], $this->entity())
+            $handler->tryResolve('technicalAttributes.nosuchkey', [], $this->entity())
         );
     }
 
@@ -63,7 +62,7 @@ final class ClassificationStorePqlHandlerTest extends Unit
         $seen = [];
         $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.default.k' => '']));
 
-        self::assertNull($handler->tryBuild(QueryTokenType::T_EQ, 'id', 1111, [], $this->entity()));
+        self::assertNull($handler->tryResolve('id', [], $this->entity()));
         self::assertSame([], $seen, 'the resolver must not even be asked');
     }
 
@@ -72,10 +71,8 @@ final class ClassificationStorePqlHandlerTest extends Unit
         $seen = [];
         $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.default.k' => '']));
 
-        self::assertNull($handler->tryBuild(
-            QueryTokenType::T_EQ,
+        self::assertNull($handler->tryResolve(
             'standard_fields.technicalAttributes.group.default.key.value',
-            1111,
             [],
             $this->entity()
         ));
@@ -87,7 +84,7 @@ final class ClassificationStorePqlHandlerTest extends Unit
         $seen = [];
         $handler = $this->handler($seen, new KeyPathSet('nested', ['nested.g.default.k' => '']));
 
-        self::assertNull($handler->tryBuild(QueryTokenType::T_EQ, 'technicalAttributes.length', 1111, [], null));
+        self::assertNull($handler->tryResolve('technicalAttributes.length', [], null));
         self::assertSame([], $seen, 'the resolver must not even be asked');
     }
 

@@ -33,6 +33,8 @@ enum QueryTokenType: string
     case T_LTE = 'T_LTE';
     case T_LIKE = 'T_LIKE';
     case T_NOT_LIKE = 'T_NOT_LIKE';
+    case T_IN = 'T_IN';
+    case T_COMMA = 'T_COMMA';
     case T_LPAREN = 'T_LPAREN';
     case T_RPAREN = 'T_RPAREN';
     case T_QUERY_STRING = 'T_QUERY_STRING';

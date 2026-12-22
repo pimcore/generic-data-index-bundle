@@ -16,6 +16,7 @@ namespace Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\QueryLanguage\QueryTokenType;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\IndexEntity;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\ClassificationStore\KeyPathResolverInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\ClassificationStore\KeyPathSet;
 
 /**
  * Reads `<storeField>.<keyName>[.<locale>]` as a classification store key and answers the query
@@ -38,13 +39,18 @@ final readonly class ClassificationStorePqlHandler
     ) {
     }
 
-    public function tryBuild(
-        QueryTokenType $operator,
+    /**
+     * The addresses the name occupies, or null when it is not a store key at all.
+     *
+     * Resolution is a question about the NAME - the mapping and the class answer it, the compared
+     * value takes no part in it - so a caller comparing one name against several values asks this
+     * once and builds a query per value from the one answer.
+     */
+    public function tryResolve(
         string $fieldName,
-        mixed $value,
         array $indexMappings,
         ?IndexEntity $indexEntity
-    ): ?array {
+    ): ?KeyPathSet {
         if ($indexEntity === null) {
             return null;
         }
@@ -54,14 +60,17 @@ final readonly class ClassificationStorePqlHandler
             return null;
         }
 
-        $keyPaths = $this->keyPathResolver->resolve(
+        return $this->keyPathResolver->resolve(
             $indexEntity->getEntityName(),
             $parts[0],
             $parts[1],
             $parts[2] ?? null,
             $indexMappings
         );
+    }
 
-        return $keyPaths === null ? null : $this->queryBuilder->build($operator, $keyPaths, $value);
+    public function build(QueryTokenType $operator, KeyPathSet $keyPaths, mixed $value): array
+    {
+        return $this->queryBuilder->build($operator, $keyPaths, $value);
     }
 }

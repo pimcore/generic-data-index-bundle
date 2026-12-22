@@ -5,6 +5,11 @@ description: Version-specific upgrade instructions and breaking changes for the 
 
 # Upgrade Information
 
+## Upgrade to 2027.1.0
+
+- [Search] PQL now supports the `IN` operator. `IN` is a reserved keyword, so a field whose name begins with the
+  segment `in` can no longer be addressed in PQL.
+
 ## Upgrade to 2026.4.0
 
 ### Requires Pimcore 2026.4

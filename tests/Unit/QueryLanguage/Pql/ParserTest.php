@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace Pimcore\Bundle\GenericDataIndexBundle\Tests\Unit\QueryLanguage\Pql;
 
 use Codeception\Test\Unit;
+use Doctrine\Common\Lexer\Token;
 use Pimcore\Bundle\GenericDataIndexBundle\Exception\QueryLanguage\ParsingException;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\ParseResult;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\ParseResultSubQuery;
@@ -507,6 +508,255 @@ final class ParserTest extends Unit
         $this->parseQuery('color="red" or like = "foo"');
     }
 
+    public function testParseIn(): void
+    {
+        $this->assertQueryResult(
+            'color IN ("red", "blue")',
+            [
+                'bool' => [
+                    'should' => [
+                        ['match' => ['color' => 'red']],
+                        ['match' => ['color' => 'blue']],
+                    ],
+                    'minimum_should_match' => 1,
+                ],
+            ]
+        );
+        $this->assertQueryResult('color in ("red", "blue")', $this->parseResultOf('color IN ("red", "blue")'));
+        $this->assertQueryResult('color In ("red", "blue")', $this->parseResultOf('color IN ("red", "blue")'));
+
+        $this->assertQueryResult(
+            'color.keyword in ("red", "blue")',
+            [
+                'bool' => [
+                    'should' => [
+                        ['term' => ['color.keyword' => 'red']],
+                        ['term' => ['color.keyword' => 'blue']],
+                    ],
+                    'minimum_should_match' => 1,
+                ],
+            ]
+        );
+
+        $this->assertQueryResult(
+            'price in (10, 10.5, \'a\', "b")',
+            [
+                'bool' => [
+                    'should' => [
+                        ['match' => ['price' => 10]],
+                        ['match' => ['price' => 10.5]],
+                        ['match' => ['price' => 'a']],
+                        ['match' => ['price' => 'b']],
+                    ],
+                    'minimum_should_match' => 1,
+                ],
+            ]
+        );
+    }
+
+    public function testParseInRelation(): void
+    {
+        $this->assertSubQueryResult(
+            'multihref:Unittest.input in ("test1", \'test2\', 3)',
+            [
+                'relationFieldPath' => 'multihref',
+                'targetType' => 'Unittest',
+                'targetQuery' => 'input in ("test1","test2",3)',
+            ]
+        );
+    }
+
+    /**
+     * A sub-query is handed on as a string and lexed again, so a value holding a quote has to
+     * survive the round trip: the lexer unescapes a doubled quote of either kind, and what is
+     * re-emitted for the value has to escape back to exactly the value that was parsed. Both the
+     * `=` and the `IN` form render through the same place.
+     */
+    public function testParseRelationValueHoldingAQuoteSurvivesTheSubQueryRoundTrip(): void
+    {
+        $this->assertSubQueryResult(
+            'multihref:Unittest.input = "a""b"',
+            [
+                'relationFieldPath' => 'multihref',
+                'targetType' => 'Unittest',
+                'targetQuery' => 'input = "a""b"',
+            ]
+        );
+
+        $this->assertSubQueryResult(
+            'multihref:Unittest.input in ("a""b", \'c\'\'d\')',
+            [
+                'relationFieldPath' => 'multihref',
+                'targetType' => 'Unittest',
+                'targetQuery' => 'input in ("a""b","c\'\'d")',
+            ]
+        );
+
+        $lexer = new Lexer();
+        $lexer->setQuery('input in ("a""b","c\'\'d")');
+
+        self::assertSame(
+            ['input', 'in', '(', 'a"b', ',', 'c\'d', ')'],
+            array_map(static fn (Token $token): string => $token->value, $lexer->getTokens()),
+            'the re-lexed sub-query compares against the values the original query held'
+        );
+    }
+
+    public function testParseInNullInList(): void
+    {
+        $this->expectException(ParsingException::class);
+        $this->expectExceptionMessage('does not support null/empty values');
+        $this->parseQuery('color in ("red", null)');
+    }
+
+    public function testParseInEmptyKeywordInList(): void
+    {
+        $this->expectException(ParsingException::class);
+        $this->expectExceptionMessage('does not support null/empty values');
+        $this->parseQuery('color in (empty)');
+    }
+
+    public function testParseInEmptyList(): void
+    {
+        $this->expectException(ParsingException::class);
+        $this->expectExceptionMessage('Expected a string, numeric value or a empty/null keyword, found `)`');
+        $this->parseQuery('color in ()');
+    }
+
+    public function testParseInUnclosedList(): void
+    {
+        $this->expectException(ParsingException::class);
+        $this->expectExceptionMessage('end of input. Seems query is truncated');
+        $this->parseQuery('color in ("a"');
+    }
+
+    public function testParseInTrailingComma(): void
+    {
+        $this->expectException(ParsingException::class);
+        $this->expectExceptionMessage('Expected a string, numeric value or a empty/null keyword, found `)`');
+        $this->parseQuery('color in ("a",)');
+    }
+
+    public function testParseInWithoutParentheses(): void
+    {
+        $this->expectException(ParsingException::class);
+        $this->expectExceptionMessage('Expected token type `T_LPAREN`, found `a`');
+        $this->parseQuery('color in "a"');
+    }
+
+    public function testParseInMissingSeparator(): void
+    {
+        $this->expectException(ParsingException::class);
+        $this->expectExceptionMessage('Expected a `,` or `)`, found `b`');
+        $this->parseQuery('color in ("a" "b")');
+    }
+
+    public function testParseStrayComma(): void
+    {
+        $this->expectException(ParsingException::class);
+        $this->expectExceptionMessage('Expected end of input, found `,`');
+        $this->parseQuery('color = "red",');
+    }
+
+    public function testParseErrorInAsFieldName(): void
+    {
+        $this->expectException(ParsingException::class);
+        $this->expectExceptionMessage('Expected a field name, found `in`. Reserved keywords cannot be used as field name.');
+        $this->parseQuery('in = 5');
+    }
+
+    public function testParseErrorInAsFirstSegmentOfFieldName(): void
+    {
+        $this->expectException(ParsingException::class);
+        $this->expectExceptionMessage('Expected a field name, found `in`. Reserved keywords cannot be used as field name.');
+        $this->parseQuery('in.de = 5');
+    }
+
+    public function testFieldNamesAroundInStillCompare(): void
+    {
+        $this->assertQueryResult('description.in = "x"', ['match' => ['description.in' => 'x']]);
+        $this->assertQueryResult('innovation = 5', ['match' => ['innovation' => 5]]);
+    }
+
+    public function testAStoreKeyIsResolvedOncePerComparisonAndNotOncePerListedValue(): void
+    {
+        $calls = 0;
+        $keyPaths = new KeyPathSet('standard_fields.technicalAttributes', [
+            'standard_fields.technicalAttributes.groupA.default.keyA' => '',
+        ]);
+
+        $query = 'technicalAttributes.length in (1111, 2222, 3333) '
+            . 'or technicalAttributes.length = 4444';
+        $lexer = new Lexer();
+        $lexer->setQuery($query);
+
+        $this->createParser(static function () use (&$calls, $keyPaths): KeyPathSet {
+            ++$calls;
+
+            return $keyPaths;
+        })
+            ->apply(
+                $query,
+                $lexer->getTokens(),
+                ['index' => ['mappings' => ['properties' => []]]],
+                new IndexEntity('AccessoryPart', 'index', null)
+            )
+            ->parse();
+
+        self::assertSame(
+            1,
+            $calls,
+            'the key configuration and the index mapping are read once for the field name, not once per value'
+        );
+    }
+
+    public function testAClassificationStoreKeyWithInIsAskedOfEveryGroup(): void
+    {
+        $lexer = new Lexer();
+        $query = 'technicalAttributes.length in (1111, 2222)';
+        $lexer->setQuery($query);
+
+        $result = $this->createParser(new KeyPathSet('standard_fields.technicalAttributes', [
+            'standard_fields.technicalAttributes.groupA.default.keyA' => '',
+            'standard_fields.technicalAttributes.groupB.default.keyA' => '',
+        ]))
+            ->apply(
+                $query,
+                $lexer->getTokens(),
+                ['index' => ['mappings' => ['properties' => []]]],
+                new IndexEntity('AccessoryPart', 'index', null)
+            )
+            ->parse();
+
+        $nested = static fn (int $value): array => [
+            'nested' => [
+                'path' => 'standard_fields.technicalAttributes',
+                'query' => [
+                    'bool' => [
+                        'should' => [
+                            ['match' => ['standard_fields.technicalAttributes.groupA.default.keyA' => $value]],
+                            ['match' => ['standard_fields.technicalAttributes.groupB.default.keyA' => $value]],
+                        ],
+                        'minimum_should_match' => 1,
+                    ],
+                ],
+            ],
+        ];
+
+        self::assertSame(
+            ['bool' => ['should' => [$nested(1111), $nested(2222)], 'minimum_should_match' => 1]],
+            $result->getQuery()
+        );
+    }
+
+    private function parseResultOf(string $query): array
+    {
+        $lexer = new Lexer();
+        $lexer->setQuery($query);
+
+        return $this->createParser()->apply($query, $lexer->getTokens(), [])->parse()->getQuery();
+    }
+
     private function parseQuery(string $query): void
     {
         $parser = $this->createParser();
@@ -617,7 +867,7 @@ final class ParserTest extends Unit
         );
     }
 
-    private function createParser(?KeyPathSet $storeKeyPaths = null): Parser
+    private function createParser(callable|KeyPathSet|null $storeKeyPaths = null): Parser
     {
         $indexEntityService = new IndexEntityService(
             $this->makeEmpty(SearchIndexConfigServiceInterface::class),

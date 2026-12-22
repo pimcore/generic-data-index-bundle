@@ -101,6 +101,13 @@ class PqlFilterTest extends \Codeception\Test\Unit
             'number = 10 and input = "test2"' => [],
             'number = 10 or input = "test2"' => [$object1->getId(), $object2->getId()],
             'number = 10 or input = "test3"' => [$object1->getId()],
+
+            'input in ("test1", "test2")' => [$object1->getId(), $object2->getId()],
+            'input in ("test1")' => [$object1->getId()],
+            'input in ("foo", "test2")' => [$object2->getId()],
+            'number in (10, 20)' => [$object1->getId(), $object2->getId()],
+            'number in (10, 15)' => [$object1->getId()],
+            'multihref:Unittest.input in ("test1", "test2")' => [$object2->getId()],
             '(number = 10 and input = "test1")' => [$object1->getId()],
             '(number = 10 and input = "test1") or number = 20' => [$object1->getId(), $object2->getId()],
             'input = "foo" or ((number = 10 and input = "test1") or number = 20)' => [$object1->getId(), $object2->getId()],
