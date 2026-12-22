@@ -16,6 +16,7 @@ namespace Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch
 use Pimcore\Bundle\GenericDataIndexBundle\Attribute\Search\AsSearchModifierHandler;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\DefaultSearch\ConditionType;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\FieldCategory\SystemField;
+use Pimcore\Bundle\GenericDataIndexBundle\Exception\InvalidArgumentException;
 use Pimcore\Bundle\GenericDataIndexBundle\Exception\QueryLanguage\ParsingException;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\DefaultSearch\Modifier\SearchModifierContextInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\DefaultSearch\Query\BoolQuery;
@@ -24,6 +25,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\Model\DefaultSearch\Query\TermsFilter;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\QueryLanguage\PqlFilter;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Modifier\QueryLanguage\TreePqlFilter;
 use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\ProcessorInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\UserAwareProcessorInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\Search\SearchService\IndexNameResolverInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexEntityServiceInterface;
 use Pimcore\Model\DataObject\AbstractObject;
@@ -123,13 +125,23 @@ final readonly class QueryLanguageHandlers
         string $query,
         SearchModifierContextInterface $context,
     ): array {
-        return $this->queryLanguageProcessor->process(
-            $query,
-            $this->indexEntityService->getByIndexName(
-                $this->indexNameResolver->resolveIndexName(
-                    $context->getOriginalSearch()
-                )
-            )
+        $originalSearch = $context->getOriginalSearch();
+        $indexEntity = $this->indexEntityService->getByIndexName(
+            $this->indexNameResolver->resolveIndexName($originalSearch)
         );
+        $user = $originalSearch->getUser();
+
+        if ($this->queryLanguageProcessor instanceof UserAwareProcessorInterface) {
+            return $this->queryLanguageProcessor->process($query, $indexEntity, $user);
+        }
+
+        if ($user !== null && !$user->isAdmin()) {
+            // relation sub-queries could not be restricted to the user, so do not run them unrestricted
+            throw new InvalidArgumentException(
+                'PQL queries for a user need a processor implementing ' . UserAwareProcessorInterface::class
+            );
+        }
+
+        return $this->queryLanguageProcessor->process($query, $indexEntity);
     }
 }

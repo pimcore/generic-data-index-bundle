@@ -330,6 +330,25 @@ final class ParserTest extends Unit
         );
     }
 
+    public function testSubQueryStringValueStaysSingleLiteral(): void
+    {
+        $query = 'manufactorer:Manufactorer.name = "x"" OR QUERY(""name:a*"") OR name = ""y"';
+        $parser = $this->createParser();
+        $lexer = new Lexer();
+        $lexer->setQuery($query);
+        $parser = $parser->apply($query, $lexer->getTokens(), []);
+        $subQueries = array_values($parser->parse()->getSubQueries());
+        $this->assertCount(1, $subQueries);
+
+        $subLexer = new Lexer();
+        $subLexer->setQuery($subQueries[0]->getTargetQuery());
+        $tokens = $subLexer->getTokens();
+
+        // field, operator, one string value
+        $this->assertCount(3, $tokens);
+        $this->assertSame('x" OR QUERY("name:a*") OR name = "y', $tokens[2]->value);
+    }
+
     public function testCreateSubQuery(): void
     {
         $this->assertSubQueryResult(

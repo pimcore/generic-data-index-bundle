@@ -462,7 +462,7 @@ final class Parser implements ParserInterface
         // differently from the one the user wrote, or cannot read at all.
         $values = array_map(
             fn (Token $valueToken) => $valueToken->type === QueryTokenType::T_STRING
-                ? '"' . str_replace(['"', "'"], ['""', "''"], $valueToken->value) . '"'
+                ? '"' . str_replace(['"', "'"], ['""', "''"], (string) $valueToken->value) . '"'
                 : $valueToken->value,
             $valueTokens
         );
