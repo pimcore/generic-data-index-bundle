@@ -21,8 +21,8 @@ and documents in the Generic Data Index.
 ```
 CONDITION = EXPRESSION | CONDITION ("AND" | "OR") CONDITION
 EXPRESSION = "(" CONDITION ")" | COMPARISON | QUERY_STRING_QUERY
-COMPARISON = FIELDNAME OPERATOR VALUE | RELATION_COMPARISON
-RELATION_COMPARISON = RELATION_FIELD_NAME OPERATOR VALUE
+COMPARISON = FIELDNAME OPERATOR VALUE | FIELDNAME "IN" VALUE_LIST | RELATION_COMPARISON
+RELATION_COMPARISON = RELATION_FIELD_NAME (OPERATOR VALUE | "IN" VALUE_LIST)
 FIELDNAME = IDENTIFIER{.IDENTIFIER}
 RELATION_FIELD_NAME = FIELDNAME:ENTITYNAME.FIELDNAME
 IDENTIFIER = [a-zA-Z_]\w*
@@ -31,6 +31,7 @@ OPERATOR = "="|"!="|"<"|">"|">="|"<="|"LIKE"|"NOT LIKE"
 NULL = "NULL"
 EMPTY = "EMPTY"
 VALUE = INTEGER | FLOAT | "'" STRING "'" | '"' STRING '"' | NULL | EMPTY
+VALUE_LIST = "(" VALUE {"," VALUE} ")"
 QUERY_STRING_QUERY = "QUERY('" STRING "')"
 ```
 
@@ -46,6 +47,7 @@ QUERY_STRING_QUERY = "QUERY('" STRING "')"
 | `>` | Greater than | `field > 100` |
 | `LIKE` | Equal with wildcard support (case-insensitive). `*` matches zero or more characters, `?` matches one. | `field like "val*"` |
 | `NOT LIKE` | Not equal with wildcard support (case-insensitive). `*` matches zero or more characters, `?` matches one. | `field not like "val*"` |
+| `IN` | Equal to any value of a comma-separated list, the same as the `=` comparisons joined by `OR`. `NULL` and `EMPTY` are not allowed in the list. | `field in ("red", "blue")` |
 
 ### Null/Empty Values
 
@@ -155,6 +157,7 @@ All examples reference the `Car` data object class from the
 | `manufacturer:Manufacturer.name = "Alfa" AND productionYear > 1965` | All Alfa cars produced after 1965 |
 | `genericImages:Asset.fullPath LIKE "/Car Images/vw/*"` | All cars with images in the `/Car Images/vw` asset folder |
 | `color = "red" OR color = "blue"` | All red or blue cars |
+| `color IN ("red", "blue")` | All red or blue cars, written as a list |
 | `series = empty AND color="red"` | All models with empty series and red color |
 | `License.expiryDate <= 'now+2d/d'` | All elements whose license expires within two days (uses [date math](https://www.elastic.co/guide/en/elasticsearch/reference/current/common-options.html#date-math) syntax) |
 | `Query("standard_fields.color:(red OR blue)")` | All red or blue cars using query string syntax |
@@ -168,7 +171,7 @@ All examples reference the `Car` data object class from the
 - **Asset metadata filtering:** Only predefined asset metadata and metadata from the
   asset metadata class definitions bundle are supported. Custom metadata defined
   directly on individual assets is not filterable.
-- **Reserved keywords:** `AND`, `OR`, `LIKE`, `NOT LIKE`, `NULL`, `EMPTY` cannot
+- **Reserved keywords:** `AND`, `OR`, `LIKE`, `NOT LIKE`, `IN`, `NULL`, `EMPTY` cannot
   be used as field names.
 
 ## Further Reading

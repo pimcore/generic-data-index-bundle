@@ -22,6 +22,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\IndexEntity;
 use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\ParserInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\QueryLanguage\ClassificationStorePqlHandler;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\QueryLanguage\PqlAdapterInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\ClassificationStore\KeyPathSet;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexEntityServiceInterface;
 
 /**
@@ -43,6 +44,7 @@ final class Parser implements ParserInterface
         QueryTokenType::T_LTE,
         QueryTokenType::T_LIKE,
         QueryTokenType::T_NOT_LIKE,
+        QueryTokenType::T_IN,
     ];
 
     private const NUMERIC_TOKENS = [
@@ -58,6 +60,17 @@ final class Parser implements ParserInterface
     ];
 
     private int $index = 0;
+
+    /**
+     * Classification store addresses already resolved in this parse, by field name. The resolution
+     * reads the key configuration and walks every searched index's mapping, and it depends only on
+     * the name, the mapping and the entity - none of which change while one query is parsed - so a
+     * name asked for a second time (every value of an `IN` list, or the same field compared twice)
+     * is answered from here instead of from another round trip.
+     *
+     * @var array<string, KeyPathSet|null>
+     */
+    private array $storeKeyPaths = [];
 
     public function __construct(
         private readonly PqlAdapterInterface $pqlAdapter,
@@ -183,7 +196,7 @@ final class Parser implements ParserInterface
         if (!$this->currentToken() || !$this->currentToken()->isA(...self::FIELD_NAME_TOKENS)) {
             $tokenValue = $this->currentToken()->value ?? 'null';
             $message = null;
-            if (in_arrayi($tokenValue, ['and', 'or', 'like', 'not like', 'null', 'empty'])) {
+            if (in_arrayi($tokenValue, ['and', 'or', 'like', 'not like', 'in', 'null', 'empty'])) {
                 $message = sprintf('Expected %s, found %s.', 'a field name', '`' . $tokenValue . '`')
                     . ' Reserved keywords cannot be used as field name.';
             }
@@ -206,29 +219,17 @@ final class Parser implements ParserInterface
         $this->advance(); // Move to value
         $this->validateCurrentTokenNotEmpty();
 
-        // Adjusting expectation for the value type to include both strings and numerics
-        $valueToken = $this->currentToken();
-        if (!$valueToken || !$valueToken->isA(...self::VALUE_TOKENS)) {
-            $this->throwParsingException(
-                'a string, numeric value or a empty/null keyword',
-                '`' . $valueToken->value . '`'
-            );
+        if ($operatorToken->isA(QueryTokenType::T_IN)) {
+            return $this->parseInComparison($subQueries, $fieldToken, $operatorToken);
         }
 
-        if (!$operatorToken->isA(QueryTokenType::T_EQ, QueryTokenType::T_NEQ)
-            && $valueToken->isA(QueryTokenType::T_NULL, QueryTokenType::T_EMPTY)
-        ) {
-            $this->throwParsingException(
-                'a valid value',
-                '`' . $valueToken->value . '`',
-                'Operator `' . $operatorToken->value . '` does not support null/empty values'
-            );
-        }
+        $valueToken = $this->currentToken();
+        $this->validateValueToken($valueToken, $operatorToken);
 
         $this->advance(); // Prepare for next
 
         if ($fieldType === QueryTokenType::T_RELATION_FIELD) {
-            return $this->createSubQuery($subQueries, $field, $fieldToken, $operatorToken, $valueToken);
+            return $this->createSubQuery($subQueries, $field, $fieldToken, $operatorToken, [$valueToken]);
         }
 
         $operatorTokenType = $operatorToken->type;
@@ -243,6 +244,94 @@ final class Parser implements ParserInterface
             $field,
             $this->comparisonValue($valueToken)
         );
+    }
+
+    /**
+     * @throws ParsingException
+     */
+    private function validateValueToken(?Token $valueToken, Token $operatorToken): void
+    {
+        // Adjusting expectation for the value type to include both strings and numerics
+        if (!$valueToken || !$valueToken->isA(...self::VALUE_TOKENS)) {
+            $this->throwParsingException(
+                'a string, numeric value or a empty/null keyword',
+                '`' . ($valueToken->value ?? 'null') . '`'
+            );
+        }
+
+        if (!$operatorToken->isA(QueryTokenType::T_EQ, QueryTokenType::T_NEQ)
+            && $valueToken->isA(QueryTokenType::T_NULL, QueryTokenType::T_EMPTY)
+        ) {
+            $this->throwParsingException(
+                'a valid value',
+                '`' . $valueToken->value . '`',
+                'Operator `' . $operatorToken->value . '` does not support null/empty values'
+            );
+        }
+    }
+
+    /**
+     * `IN` is `=` joined by `OR`: every listed value is translated exactly as `= value` would be.
+     *
+     * @throws ParsingException
+     */
+    private function parseInComparison(
+        array &$subQueries,
+        Token $fieldToken,
+        Token $operatorToken
+    ): array|ParseResultSubQuery {
+        $valueTokens = $this->parseValueList($operatorToken);
+
+        if ($fieldToken->isA(QueryTokenType::T_RELATION_FIELD)) {
+            return $this->createSubQuery($subQueries, $fieldToken->value, $fieldToken, $operatorToken, $valueTokens);
+        }
+
+        $clauses = array_map(
+            fn (Token $valueToken) => $this->buildComparisonQuery(
+                QueryTokenType::T_EQ,
+                $fieldToken,
+                $fieldToken->value,
+                $this->comparisonValue($valueToken)
+            ),
+            $valueTokens
+        );
+
+        return ['bool' => ['should' => $clauses, 'minimum_should_match' => 1]];
+    }
+
+    /**
+     * @return Token[]
+     *
+     * @throws ParsingException
+     */
+    private function parseValueList(Token $operatorToken): array
+    {
+        $token = $this->currentToken();
+        if (!$token || !$token->isA(QueryTokenType::T_LPAREN)) {
+            $this->throwParsingException(
+                'token type `' . QueryTokenType::T_LPAREN->value . '`',
+                '`' . ($token->value ?? 'null') . '`'
+            );
+        }
+
+        $valueTokens = [];
+        do {
+            $this->advance(); // Skip '(' or ','
+            $this->validateCurrentTokenNotEmpty();
+            $valueToken = $this->currentToken();
+            $this->validateValueToken($valueToken, $operatorToken);
+            $valueTokens[] = $valueToken;
+            $this->advance();
+            $this->validateCurrentTokenNotEmpty();
+            $separator = $this->currentToken();
+            if (!$separator->isA(QueryTokenType::T_COMMA, QueryTokenType::T_RPAREN)) {
+                $this->throwParsingException('a `,` or `)`', '`' . $separator->value . '`');
+            }
+        } while ($separator->isA(QueryTokenType::T_COMMA));
+
+        $this->advance(); // Skip ')'
+
+        return $valueTokens;
     }
 
     /**
@@ -276,16 +365,12 @@ final class Parser implements ParserInterface
         string $field,
         mixed $value
     ): array {
-        $storeQuery = $this->classificationStoreHandler?->tryBuild(
-            $operatorTokenType,
-            $field,
-            $value,
-            $this->indexMapping,
-            $this->indexEntity
-        );
-
-        if ($storeQuery !== null) {
-            return $storeQuery;
+        $handler = $this->classificationStoreHandler;
+        if ($handler !== null) {
+            $keyPaths = $this->storeKeyPaths($handler, $field);
+            if ($keyPaths !== null) {
+                return $handler->build($operatorTokenType, $keyPaths, $value);
+            }
         }
 
         return $this->pqlAdapter->translateOperatorToSearchQuery(
@@ -293,6 +378,23 @@ final class Parser implements ParserInterface
             $this->handleFieldName($fieldToken, $field, $this->indexMapping, null),
             $value
         );
+    }
+
+    /**
+     * The store addresses of one field name, resolved on the first comparison that asks for them
+     * and reused by every later one in the same parse.
+     */
+    private function storeKeyPaths(ClassificationStorePqlHandler $handler, string $field): ?KeyPathSet
+    {
+        if (!array_key_exists($field, $this->storeKeyPaths)) {
+            $this->storeKeyPaths[$field] = $handler->tryResolve(
+                $field,
+                $this->indexMapping,
+                $this->indexEntity
+            );
+        }
+
+        return $this->storeKeyPaths[$field];
     }
 
     /**
@@ -347,7 +449,7 @@ final class Parser implements ParserInterface
         string $field,
         Token $fieldToken,
         Token $operatorToken,
-        Token $valueToken
+        array $valueTokens
     ): ParseResultSubQuery {
 
         $subQueryId = uniqid('subquery_', true);
@@ -359,11 +461,18 @@ final class Parser implements ParserInterface
         $targetType = array_shift($targetPathParts);
         $targetFieldname = implode('.', $targetPathParts);
 
-        $value = $valueToken->value;
-        if ($valueToken->type === QueryTokenType::T_STRING) {
-            // escape quotes so the value stays one string literal when the sub-query is lexed again
-            $value = '"' . str_replace('"', '""', (string) $value) . '"';
-        }
+        // The sub-query is re-lexed before it is parsed, and the lexer that produced these tokens
+        // has already unescaped them - it collapses a doubled quote of EITHER kind to a single one
+        // (Lexer.php:116) - so re-emitting a value as a literal has to double both again. Without
+        // that, a value holding a quote renders a target query the sub-query lexer reads
+        // differently from the one the user wrote, or cannot read at all.
+        $values = array_map(
+            fn (Token $valueToken) => $valueToken->type === QueryTokenType::T_STRING
+                ? '"' . str_replace(['"', "'"], ['""', "''"], (string) $valueToken->value) . '"'
+                : $valueToken->value,
+            $valueTokens
+        );
+        $value = $operatorToken->isA(QueryTokenType::T_IN) ? '(' . implode(',', $values) . ')' : $values[0];
 
         $relationFieldPath = $this->handleFieldName(
             $fieldToken,

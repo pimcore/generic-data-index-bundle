@@ -20,8 +20,8 @@ use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\LexerInterface;
 /**
  * CONDITION = EXPRESSION | EXPRESSION ("AND" | "OR") EXPRESSION
  * EXPRESSION = "(" CONDITION ")" | COMPARISON | QUERY_STRING_QUERY
- * COMPARISON = FIELDNAME OPERATOR VALUE | RELATION_COMPARISON
- * RELATION_COMPARISON = RELATION_FIELD_NAME OPERATOR VALUE
+ * COMPARISON = FIELDNAME OPERATOR VALUE | FIELDNAME "IN" VALUE_LIST | RELATION_COMPARISON
+ * RELATION_COMPARISON = RELATION_FIELD_NAME (OPERATOR VALUE | "IN" VALUE_LIST)
  * FIELDNAME = IDENTIFIER{.IDENTIFIER}
  * RELATION_FIELD_NAME = FIELDNAME:IDENTIFIER{.FIELDNAME}
  * IDENTIFIER = [a-zA-Z_]\w*
@@ -29,6 +29,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\LexerInterface;
  * NULL = "NULL"
  * EMPTY = "EMPTY"
  * VALUE = INTEGER | FLOAT | "'" STRING "'" | '"' STRING '"' | NULL | EMPTY
+ * VALUE_LIST = "(" VALUE {"," VALUE} ")"
  * QUERY_STRING_QUERY = 'QUERY("' STRING '")'
  */
 class Lexer extends AbstractLexer implements LexerInterface
@@ -45,11 +46,13 @@ class Lexer extends AbstractLexer implements LexerInterface
 
     private const REGEX_STRING_DOUBLE_QUOTE = '"(?:[^"]|"")*"';
 
-    private const REGEX_EMPTY = 'null|empty';
+    private const REGEX_EMPTY = '\bnull\b|\bempty\b';
 
-    private const REGEX_OPERATOR = '>=|<=|!=|=|>|<|not like|like';
+    private const REGEX_OPERATOR = '>=|<=|!=|=|>|<|\bnot\s+like\b|\blike\b|\bin\b';
 
     private const REGEX_PARANTHESES = '\(|\)';
+
+    private const REGEX_COMMA = ',';
 
     private const TOKEN_MAP = [
         '=' => QueryTokenType::T_EQ,
@@ -60,10 +63,12 @@ class Lexer extends AbstractLexer implements LexerInterface
         '<=' => QueryTokenType::T_LTE,
         'like' => QueryTokenType::T_LIKE,
         'not like' => QueryTokenType::T_NOT_LIKE,
+        'in' => QueryTokenType::T_IN,
         'and' => QueryTokenType::T_AND,
         'or' => QueryTokenType::T_OR,
         '(' => QueryTokenType::T_LPAREN,
         ')' => QueryTokenType::T_RPAREN,
+        ',' => QueryTokenType::T_COMMA,
         'null' => QueryTokenType::T_NULL,
         'empty' => QueryTokenType::T_EMPTY,
     ];
@@ -83,6 +88,7 @@ class Lexer extends AbstractLexer implements LexerInterface
             self::REGEX_FIELD_NAME,
             self::REGEX_NUMBERS,
             self::REGEX_PARANTHESES,
+            self::REGEX_COMMA,
         ];
     }
 
@@ -116,8 +122,8 @@ class Lexer extends AbstractLexer implements LexerInterface
                 $typeToken = QueryTokenType::T_QUERY_STRING;
 
                 break;
-            case isset(self::TOKEN_MAP[strtolower($value)]):
-                $typeToken = self::TOKEN_MAP[strtolower($value)];
+            case isset(self::TOKEN_MAP[$this->normalizeKeyword($value)]):
+                $typeToken = self::TOKEN_MAP[$this->normalizeKeyword($value)];
 
                 break;
             case preg_match('#' . self::REGEX_RELATION_FIELD . '#', $value):
@@ -150,6 +156,11 @@ class Lexer extends AbstractLexer implements LexerInterface
     public function setQuery(string $query): void
     {
         $this->setInput($query);
+    }
+
+    private function normalizeKeyword(string $value): string
+    {
+        return preg_replace('/\s+/u', ' ', strtolower($value)) ?? '';
     }
 
     private function isIntegerString(string $value): bool
