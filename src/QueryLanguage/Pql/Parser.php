@@ -361,7 +361,8 @@ final class Parser implements ParserInterface
 
         $value = $valueToken->value;
         if ($valueToken->type === QueryTokenType::T_STRING) {
-            $value = '"' . $value . '"';
+            // escape quotes so the value stays one string literal when the sub-query is lexed again
+            $value = '"' . str_replace('"', '""', (string) $value) . '"';
         }
 
         $relationFieldPath = $this->handleFieldName(
