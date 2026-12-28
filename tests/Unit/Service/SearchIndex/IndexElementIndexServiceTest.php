@@ -177,6 +177,7 @@ final class IndexElementIndexServiceTest extends Unit
     public function testUpdateSiblingsSkipsAndLogsForDocumentsWhenSearchIndexIsUnavailable(): void
     {
         $this->documentSearchService->method('byId')->willThrowException($this->createSearchFailedException());
+        $this->bulkOperationService->expects($this->never())->method('addUpdate');
         $this->bulkOperationService->expects($this->never())->method('commit');
         $this->logger->expects($this->once())->method('warning');
 
