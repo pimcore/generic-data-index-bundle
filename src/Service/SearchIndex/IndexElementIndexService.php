@@ -17,12 +17,14 @@ use Doctrine\DBAL\Exception;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\ElementType;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\FieldCategory;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\IndexName;
+use Pimcore\Bundle\GenericDataIndexBundle\Exception\DefaultSearch\SearchFailedException;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\BulkOperationServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\Search\SearchService\DataObject\DataObjectSearchServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\Search\SearchService\Document\DocumentSearchServiceInterface;
 use Pimcore\Bundle\StaticResolverBundle\Db\DbResolverInterface;
 use Pimcore\Model\DataObject\AbstractObject;
 use Pimcore\Model\Document;
+use Psr\Log\LoggerInterface;
 
 /**
  * @internal
@@ -38,11 +40,14 @@ final readonly class IndexElementIndexService implements IndexElementIndexServic
         private DbResolverInterface $dbResolver,
         private DataObjectSearchServiceInterface $dataObjectSearchService,
         private DocumentSearchServiceInterface $documentSearchService,
-        private SearchIndexConfigServiceInterface $searchIndexConfigService
+        private SearchIndexConfigServiceInterface $searchIndexConfigService,
+        private LoggerInterface $logger
     ) {
     }
 
     /**
+     * Skips the update when the search index is not available, the next reindex repairs the sibling indexes.
+     *
      * @throws Exception
      */
     public function updateSiblings(AbstractObject|Document $element, string $elementType): void
@@ -55,8 +60,20 @@ final readonly class IndexElementIndexService implements IndexElementIndexServic
             return;
         }
 
+        try {
+            $indexedIndex = $this->getIndexedIndex($element);
+        } catch (SearchFailedException $e) {
+            // The element is already saved. The search index is repaired by the next reindex.
+            $this->logger->warning(
+                'Sibling index update of ' . $elementType . ' ' . $element->getId()
+                . ' skipped, search index is not available: ' . $e->getMessage()
+            );
+
+            return;
+        }
+
         $newIndex = $element->getIndex();
-        if ($newIndex === $this->getIndexedIndex($element)) {
+        if ($newIndex === $indexedIndex) {
             return;
         }
 
@@ -83,7 +100,23 @@ final readonly class IndexElementIndexService implements IndexElementIndexServic
      */
     public function resetChildrenIndexBy(AbstractObject $element): void
     {
-        if (!$element->hasChildren() || $this->getIndexedSortBy($element) === $element->getChildrenSortBy()) {
+        if (!$element->hasChildren()) {
+            return;
+        }
+
+        try {
+            $indexedSortBy = $this->getIndexedSortBy($element);
+        } catch (SearchFailedException $e) {
+            // The element is already saved. The search index is repaired by the next reindex.
+            $this->logger->warning(
+                'Children index reset of data object ' . $element->getId()
+                . ' skipped, search index is not available: ' . $e->getMessage()
+            );
+
+            return;
+        }
+
+        if ($indexedSortBy === $element->getChildrenSortBy()) {
             return;
         }
 
