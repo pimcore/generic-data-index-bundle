@@ -79,7 +79,10 @@ class DocumentSerializationHandler extends AbstractHandler
     private function getDocumentText(Document $document): ?string
     {
         try {
-            return $document->getText();
+            $text = $document->getText();
+
+            // Text extracted from some PDFs is not valid UTF-8 and makes json_encode() fail for the whole queue batch.
+            return is_string($text) ? mb_convert_encoding($text, 'UTF-8', 'UTF-8') : $text;
         } catch (Throwable $e) {
             $this->logger->error('Text extraction failed for document asset: ' .
                 $document->getId() .
