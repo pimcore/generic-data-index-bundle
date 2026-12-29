@@ -21,16 +21,25 @@ use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\FieldCategory;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\FieldCategory\SystemField;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\SerializerContext;
 use Pimcore\Bundle\GenericDataIndexBundle\Exception\DataObjectNormalizerException;
+use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\RelationSummaries;
+use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DataObject\AdapterInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DataObject\ContainerAdapterInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DataObject\FieldDefinitionServiceInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DataObject\RelationSummaryAdapterInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\Dependency\DependencyServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\CalculatedFieldsIndexModeResolverInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\CalculatedValueQueryStoreServiceInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\RelationSummaryServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\Serializer\Normalizer\DataObjectNormalizer;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\Workflow\WorkflowPlaceServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\Workflow\WorkflowServiceInterface;
 use Pimcore\Model\DataObject\AbstractObject;
 use Pimcore\Model\DataObject\ClassDefinition;
+use Pimcore\Model\DataObject\ClassDefinition\Data;
 use Pimcore\Model\DataObject\ClassDefinition\Data\CalculatedValue;
 use Pimcore\Model\DataObject\ClassDefinition\Data\Input;
+use Pimcore\Model\DataObject\ClassDefinition\Data\ManyToManyObjectRelation;
+use Pimcore\Model\DataObject\ClassDefinition\Data\Objectbricks;
 use Pimcore\Model\DataObject\Concrete;
 use Pimcore\Model\DataObject\Localizedfield;
 
@@ -185,6 +194,70 @@ final class DataObjectNormalizerTest extends Unit
         $normalizer->normalize($dataObject);
     }
 
+    /**
+     * Without the cause attached, an index write that fails here is logged as a bare message and the
+     * site of the failure is unrecoverable.
+     */
+    public function testNormalizerExceptionKeepsTheCauseAsPrevious(): void
+    {
+        $cause = new Exception('Something went wrong');
+
+        $classDefinition = $this->createClassDefinition([
+            'broken_field' => new ClassDefinition\Data\Input(),
+        ]);
+
+        $fieldDefinitionService = $this->makeEmpty(FieldDefinitionServiceInterface::class, [
+            'normalizeValue' => static function () use ($cause): void {
+                throw $cause;
+            },
+        ]);
+
+        $normalizer = $this->createNormalizer(fieldDefinitionService: $fieldDefinitionService);
+
+        try {
+            $normalizer->normalize($this->createConcreteObjectMock($classDefinition));
+            $this->fail('Expected DataObjectNormalizerException was not thrown');
+        } catch (DataObjectNormalizerException $exception) {
+            $this->assertSame($cause, $exception->getPrevious());
+        }
+    }
+
+    /**
+     * Object bricks, field collections and blocks keep their localized fields below "localizedfields" in
+     * normalizeValue(); the index document gets them flattened by the container adapter.
+     */
+    public function testContainerValuesAreFlattenedForTheIndex(): void
+    {
+        $containerAdapter = $this->createMockForIntersectionOfInterfaces(
+            [AdapterInterface::class, ContainerAdapterInterface::class]
+        );
+        $containerAdapter->method('flattenLocalizedFields')->willReturnCallback(
+            static fn (mixed $value) => ['flattened' => $value]
+        );
+        $fieldDefinitionService = $this->makeEmpty(FieldDefinitionServiceInterface::class, [
+            'normalizeValue' => static fn (Data $fieldDefinition) => $fieldDefinition->getName() === 'bricks'
+                ? ['B1' => ['localizedfields' => ['title' => ['en' => 'Hello']]]]
+                : 'input value',
+            'getFieldDefinitionAdapter' => static fn (Data $fieldDefinition) => $fieldDefinition->getName() === 'bricks'
+                ? $containerAdapter
+                : null,
+        ]);
+        $classDefinition = $this->createClassDefinition([
+            'someInput' => (new Input())->setName('someInput'),
+            'bricks' => (new Objectbricks())->setName('bricks'),
+        ]);
+
+        $result = $this->createNormalizer(fieldDefinitionService: $fieldDefinitionService)
+            ->normalize($this->createConcreteObjectMock($classDefinition));
+
+        $standardFields = $result[FieldCategory::STANDARD_FIELDS->value];
+        $this->assertSame(
+            ['flattened' => ['B1' => ['localizedfields' => ['title' => ['en' => 'Hello']]]]],
+            $standardFields['bricks']
+        );
+        $this->assertSame('input value', $standardFields['someInput']);
+    }
+
     private function createClassDefinition(array $fieldDefinitions = []): ClassDefinition
     {
         $classDefinition = new ClassDefinition();
@@ -221,12 +294,36 @@ final class DataObjectNormalizerTest extends Unit
         ]);
     }
 
+    public function testWorkflowPlacesAreAddedToSystemFields(): void
+    {
+        $places = ['product_workflow' => ['edit_text', 'edit_images']];
+        $normalizer = $this->createNormalizer(
+            workflowPlaceService: $this->makeEmpty(WorkflowPlaceServiceInterface::class, ['getPlaces' => $places]),
+        );
+
+        $result = $normalizer->normalize($this->createConcreteObjectMock());
+
+        $this->assertSame($places, $result[FieldCategory::SYSTEM_FIELDS->value][SystemField::WORKFLOW_PLACES->value]);
+    }
+
+    public function testWorkflowPlacesAreOmittedWithoutPlaces(): void
+    {
+        $result = $this->createNormalizer()->normalize($this->createConcreteObjectMock());
+
+        $this->assertArrayNotHasKey(
+            SystemField::WORKFLOW_PLACES->value,
+            $result[FieldCategory::SYSTEM_FIELDS->value]
+        );
+    }
+
     private function createNormalizer(
         ?FieldDefinitionServiceInterface $fieldDefinitionService = null,
         ?WorkflowServiceInterface $workflowService = null,
         ?DependencyServiceInterface $dependencyService = null,
         CalculatedFieldsIndexMode $calculatedFieldsIndexMode = CalculatedFieldsIndexMode::LIVE,
         ?CalculatedValueQueryStoreServiceInterface $calculatedValueQueryStoreService = null,
+        ?WorkflowPlaceServiceInterface $workflowPlaceService = null,
+        ?RelationSummaryServiceInterface $relationSummaryService = null,
     ): DataObjectNormalizer {
         return new DataObjectNormalizer(
             $fieldDefinitionService ?? $this->makeEmpty(FieldDefinitionServiceInterface::class),
@@ -237,6 +334,8 @@ final class DataObjectNormalizerTest extends Unit
                 ['getMode' => $calculatedFieldsIndexMode]
             ),
             $calculatedValueQueryStoreService ?? $this->makeEmpty(CalculatedValueQueryStoreServiceInterface::class),
+            $workflowPlaceService ?? $this->makeEmpty(WorkflowPlaceServiceInterface::class, ['getPlaces' => []]),
+            $relationSummaryService ?? $this->makeEmpty(RelationSummaryServiceInterface::class),
         );
     }
 
@@ -320,5 +419,104 @@ final class DataObjectNormalizerTest extends Unit
         );
 
         $normalizer->normalize($dataObject);
+    }
+
+    /**
+     * Only type and id of related elements end up in the index, so relation fields must be read
+     * from the relation rows instead of loading every related element through the getter.
+     */
+    public function testRelationSummariesAreIndexedWithoutCallingTheGetter(): void
+    {
+        $summaries = new RelationSummaries(1, [['id' => 7, 'type' => 'object']]);
+        $dataObject = $this->createConcreteObjectMock(
+            $this->createClassDefinition(['related' => (new ManyToManyObjectRelation())->setName('related')]),
+            ['get' => Expected::never()]
+        );
+
+        $fieldDefinitionService = $this->makeEmpty(FieldDefinitionServiceInterface::class, [
+            'getFieldDefinitionAdapter' => $this->makeEmpty(RelationSummaryAdapterInterface::class),
+            'normalizeValue' => fn ($fieldDefinition, $value) => $value,
+        ]);
+        $relationSummaryService = $this->makeEmpty(RelationSummaryServiceInterface::class, [
+            'getRelationSummaries' => Expected::once($summaries),
+        ]);
+
+        $result = $this->createNormalizer(
+            fieldDefinitionService: $fieldDefinitionService,
+            relationSummaryService: $relationSummaryService,
+        )->normalize($dataObject);
+
+        $this->assertSame($summaries, $result[FieldCategory::STANDARD_FIELDS->value]['related']);
+    }
+
+    public function testFieldsWithoutRelationSummariesAreReadThroughTheGetter(): void
+    {
+        $dataObject = $this->createConcreteObjectMock(
+            $this->createClassDefinition(['related' => (new ManyToManyObjectRelation())->setName('related')]),
+            ['get' => Expected::once([])]
+        );
+
+        $fieldDefinitionService = $this->makeEmpty(FieldDefinitionServiceInterface::class, [
+            'getFieldDefinitionAdapter' => $this->makeEmpty(RelationSummaryAdapterInterface::class),
+        ]);
+        $relationSummaryService = $this->makeEmpty(RelationSummaryServiceInterface::class, [
+            'getRelationSummaries' => Expected::once(null),
+        ]);
+
+        $this->createNormalizer(
+            fieldDefinitionService: $fieldDefinitionService,
+            relationSummaryService: $relationSummaryService,
+        )->normalize($dataObject);
+    }
+
+    public function testRelationSummariesAreOnlyUsedWhenTheAdapterSupportsThem(): void
+    {
+        $dataObject = $this->createConcreteObjectMock(
+            $this->createClassDefinition(['related' => (new ManyToManyObjectRelation())->setName('related')]),
+            ['get' => Expected::once([])]
+        );
+
+        $relationSummaryService = $this->makeEmpty(RelationSummaryServiceInterface::class, [
+            'getRelationSummaries' => Expected::never(),
+        ]);
+
+        $this->createNormalizer(relationSummaryService: $relationSummaryService)->normalize($dataObject);
+    }
+
+    public function testInheritanceOfRelationFieldsIsResolvedFromRelationSummaries(): void
+    {
+        $summaries = new RelationSummaries(2, [['id' => 7, 'type' => 'object']]);
+        $classDefinition = $this->createClassDefinition([
+            'related' => (new ManyToManyObjectRelation())->setName('related'),
+        ]);
+        $classDefinition->setAllowInherit(true);
+        $dataObject = $this->createConcreteObjectMock($classDefinition, ['get' => Expected::never()]);
+
+        $fieldDefinitionService = $this->makeEmpty(FieldDefinitionServiceInterface::class, [
+            'getFieldDefinitionAdapter' => $this->makeEmpty(RelationSummaryAdapterInterface::class),
+            'getInheritedFieldData' => Expected::once(
+                function ($fieldDefinition, $object, $key, $value) use ($summaries) {
+                    $this->assertSame($summaries, $value);
+
+                    return [$key => ['originId' => 2]];
+                }
+            ),
+            'normalizeValue' => fn ($fieldDefinition, $value) => $value,
+        ]);
+        // read once for the inheritance origin and reused as the value
+        $relationSummaryService = $this->makeEmpty(RelationSummaryServiceInterface::class, [
+            'getRelationSummaries' => Expected::once($summaries),
+        ]);
+
+        $result = $this->createNormalizer(
+            fieldDefinitionService: $fieldDefinitionService,
+            relationSummaryService: $relationSummaryService,
+        )->normalize($dataObject);
+
+        $this->assertSame(
+            ['related' => ['originId' => 2]],
+            $result[FieldCategory::STANDARD_FIELDS->value][FieldCategory::INHERITED_FIELDS->value]
+        );
+        $this->assertSame($summaries, $result[FieldCategory::STANDARD_FIELDS->value]['related']);
     }
 }

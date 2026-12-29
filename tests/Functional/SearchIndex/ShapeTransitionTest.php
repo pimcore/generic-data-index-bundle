@@ -531,6 +531,78 @@ final class ShapeTransitionTest extends Unit
     }
 
     /**
+     * S54: an index built before 2026.2.8 maps integer fields as float; since then they are long. The whole
+     * numbers are copied into long unchanged, so the field is kept and the class keeps its values.
+     */
+    public function testIntegerFieldIndexedAsFloatIsKeptAsLong(): void
+    {
+        $mapping = static fn (string $type): array => [
+            self::CLASS_FIELDS => ['properties' => [self::FIELD => ['type' => $type]]],
+            self::OTHER_FIELD => ['type' => 'keyword'],
+        ];
+        $this->createAliasWithDocuments(
+            $mapping('float'),
+            static fn (string $id): array => [
+                self::CLASS_FIELDS => [self::FIELD => 1000 * (int) $id],
+                self::OTHER_FIELD => self::OTHER_VALUE,
+            ]
+        );
+
+        $result = $this->copy($mapping('long'));
+
+        $this->assertTrue($result->isSuccessful());
+        $this->assertSame([], $result->getStrippedPaths());
+        $this->assertSame([self::FIELD_PATH], $result->getKeptPaths());
+        $this->assertCopiedIntoOtherIndex();
+        foreach ($this->getSources() as $id => $source) {
+            $this->assertSame(1000 * (int) $id, $this->field($source));
+        }
+        // The copy is submitted without refresh; make its documents searchable before counting.
+        $this->getClient()->refreshIndex(['index' => $this->alias]);
+        $matches = $this->getClient()->count([
+            'index' => $this->alias,
+            'body' => ['query' => ['term' => [self::FIELD_PATH => 2000]]],
+        ]);
+        $this->assertSame(1, (int) ($matches['count'] ?? 0), 'An exact-match filter on the long field finds the value');
+    }
+
+    /**
+     * S56: a float field can also hold fractional values (quantity value ranges, custom fields). The engine accepts
+     * them in a long field and indexes them truncated, in the copy as in any later indexing, so the field is kept:
+     * the stored documents keep the exact value, and nothing is stripped.
+     */
+    public function testFractionalFloatValuesAreKeptAsLong(): void
+    {
+        $mapping = static fn (string $type): array => [
+            self::CLASS_FIELDS => ['properties' => [self::FIELD => ['type' => $type]]],
+            self::OTHER_FIELD => ['type' => 'keyword'],
+        ];
+        $this->createAliasWithDocuments(
+            $mapping('float'),
+            static fn (string $id): array => [
+                self::CLASS_FIELDS => [self::FIELD => (int) $id + 0.5],
+                self::OTHER_FIELD => self::OTHER_VALUE,
+            ]
+        );
+
+        $result = $this->copy($mapping('long'));
+
+        $this->assertTrue($result->isSuccessful(), 'The engine accepts fractional values in a long field');
+        $this->assertSame([], $result->getStrippedPaths());
+        $this->assertSame([self::FIELD_PATH], $result->getKeptPaths());
+        $this->assertCopiedIntoOtherIndex();
+        foreach ($this->getSources() as $id => $source) {
+            $this->assertSame((int) $id + 0.5, $this->field($source), 'The stored document keeps the exact value');
+        }
+        $this->getClient()->refreshIndex(['index' => $this->alias]);
+        $matches = $this->getClient()->count([
+            'index' => $this->alias,
+            'body' => ['query' => ['term' => [self::FIELD_PATH => 2]]],
+        ]);
+        $this->assertSame(1, (int) ($matches['count'] ?? 0), 'The long field holds the truncated value');
+    }
+
+    /**
      * S55: a large classification store: 1,000 of 2,000 keys of one object change at once. The strip script walks
      * every key of the object once, independent of the number of stripped paths.
      */

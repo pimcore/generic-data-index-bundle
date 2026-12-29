@@ -20,6 +20,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\Exception\DefaultSearch\DocumentCountF
 use Pimcore\Bundle\GenericDataIndexBundle\Exception\DefaultSearch\ReindexFailedException;
 use Pimcore\Bundle\GenericDataIndexBundle\Exception\DefaultSearch\ReindexTimeoutException;
 use Pimcore\Bundle\GenericDataIndexBundle\Exception\DefaultSearch\SearchFailedException;
+use Pimcore\Bundle\GenericDataIndexBundle\Exception\IndexCreationFailedException;
 use Pimcore\Bundle\GenericDataIndexBundle\Exception\SwitchIndexAliasException;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\DefaultSearch\Debug\SearchInformation;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\DefaultSearch\DefaultSearchInterface;
@@ -28,14 +29,17 @@ use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Interfaces\AdapterSearchI
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\Reindex\ReindexOutcome;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\Reindex\ReindexStripScript;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndexAdapter\SearchResult;
+use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\Search\Processor\SearchBodyProcessorPipeline;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\Search\SearchExecutionServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\Search\SearchRequestExecutorInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\IndexAliasServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\SearchIndexServiceInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Mapping\TotalFieldsLimitMessageService;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Mapping\TotalFieldsLimitMessageServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\SearchIndexConfigServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Traits\LoggerAwareTrait;
 use Pimcore\SearchClient\SearchClientInterface;
-use Psr\Log\LogLevel;
+use Psr\Log\NullLogger;
 
 /**
  * @internal
@@ -95,7 +99,13 @@ final class DefaultSearchService implements SearchIndexServiceInterface
         private readonly int $reindexMaxPolls,
         private readonly int $reindexPollIntervalSeconds,
         private readonly SearchRequestExecutorInterface $searchRequestExecutor,
+        private readonly SearchBodyProcessorPipeline $searchBodyProcessorPipeline = new SearchBodyProcessorPipeline(),
+        private readonly TotalFieldsLimitMessageServiceInterface $totalFieldsLimitMessageService =
+            new TotalFieldsLimitMessageService(),
     ) {
+        if (!isset($this->logger)) {
+            $this->logger = new NullLogger();
+        }
     }
 
     public function refreshIndex(string $indexName): array
@@ -112,7 +122,11 @@ final class DefaultSearchService implements SearchIndexServiceInterface
         }
 
         try {
-            $this->logger->log($silent ? LogLevel::DEBUG : LogLevel::INFO, "Deleting index $indexName");
+            if ($silent) {
+                $this->logger->debug("Deleting index $indexName");
+            } else {
+                $this->logger->info("Deleting index $indexName");
+            }
             $response = $this->client->deleteIndex(['index' => $indexName]);
             $this->logger->debug(json_encode($response, JSON_THROW_ON_ERROR));
         } catch (JsonException $e) {
@@ -267,7 +281,7 @@ final class DefaultSearchService implements SearchIndexServiceInterface
             return $this->abandonFailedCopy($oldIndexName, $newIndexName, $failures);
         }
 
-        $this->switchIndexAliasAndCleanup($indexName, $oldIndexName, $newIndexName);
+        $this->switchIndexAliasAndCleanup($indexName, $newIndexName);
 
         return new ReindexOutcome(ReindexResult::SUCCESS);
     }
@@ -822,6 +836,13 @@ final class DefaultSearchService implements SearchIndexServiceInterface
         return $response;
     }
 
+    /**
+     * A refused create is thrown, not logged: the caller has to know that the index does not exist before it
+     * attaches an alias to it or lets indexing traffic write into it. An exceeded total fields limit arrives
+     * with the guidance that names the configuration key and the allowed-groups remedy.
+     *
+     * @throws IndexCreationFailedException
+     */
     public function createIndex(string $indexName, ?array $mappings = null): DefaultSearchService
     {
         $this->deleteIndex($indexName, true);
@@ -830,9 +851,21 @@ final class DefaultSearchService implements SearchIndexServiceInterface
             $this->doCreateIndex($indexName, $mappings);
         } catch (Exception $e) {
             $this->logger->error($e);
+
+            throw new IndexCreationFailedException(
+                $this->totalFieldsLimitMessageService->forThrowable($e, $indexName)
+                . sprintf('Creating index "%s" failed: %s', $indexName, $e->getMessage()),
+                0,
+                $e
+            );
         }
 
         return $this;
+    }
+
+    public function switchIndexAlias(string $aliasName, string $newIndexName): void
+    {
+        $this->switchIndexAliasAndCleanup($aliasName, $newIndexName);
     }
 
     /**
@@ -848,7 +881,10 @@ final class DefaultSearchService implements SearchIndexServiceInterface
         }
 
         if ($mappings) {
-            $body['mappings']['properties'] = $mappings;
+            $normalized = $this->stripEmptyArraysFromMapping($mappings);
+            if (!empty($normalized)) {
+                $body['mappings']['properties'] = $normalized;
+            }
         }
 
         $response = $this->client->createIndex(
@@ -859,6 +895,26 @@ final class DefaultSearchService implements SearchIndexServiceInterface
         );
 
         $this->logger->debug(json_encode($response, JSON_THROW_ON_ERROR));
+    }
+
+    private function stripEmptyArraysFromMapping(array $mapping): array
+    {
+        foreach ($mapping as $key => $value) {
+            if (is_array($value)) {
+                if (empty($value)) {
+                    unset($mapping[$key]);
+                } else {
+                    $result = $this->stripEmptyArraysFromMapping($value);
+                    if (empty($result)) {
+                        unset($mapping[$key]);
+                    } else {
+                        $mapping[$key] = $result;
+                    }
+                }
+            }
+        }
+
+        return $mapping;
     }
 
     public function addAlias(string $aliasName, string $indexName): array
@@ -875,9 +931,6 @@ final class DefaultSearchService implements SearchIndexServiceInterface
     {
         return $this->client->existsIndex([
             'index' => $indexName,
-            'client' => [
-                'ignore' => [404],
-            ],
         ]);
     }
 
@@ -904,6 +957,15 @@ final class DefaultSearchService implements SearchIndexServiceInterface
 
     public function putMapping(array $params): array
     {
+        if (isset($params['body']['properties'])) {
+            $normalized = $this->stripEmptyArraysFromMapping($params['body']['properties']);
+            if (!empty($normalized)) {
+                $params['body']['properties'] = $normalized;
+            } else {
+                unset($params['body']['properties']);
+            }
+        }
+
         return $this->client->putIndexMapping($params);
     }
 
@@ -978,9 +1040,14 @@ final class DefaultSearchService implements SearchIndexServiceInterface
         return $this->client->getIndexStats(['index' => $indexName]);
     }
 
+    public function getIndexSettings(string $indexName): array
+    {
+        return $this->client->getIndexSettings(['index' => $indexName]);
+    }
+
     public function getCount(AdapterSearchInterface $search, string $indexName): int
     {
-        $body = $search->toArray();
+        $body = $this->searchBodyProcessorPipeline->process($search->toArray(), $indexName);
 
         // Remove not allowed keys
         $body = array_diff_key(
@@ -1010,7 +1077,7 @@ final class DefaultSearchService implements SearchIndexServiceInterface
     /**
      * @throws SwitchIndexAliasException
      */
-    private function switchIndexAliasAndCleanup(string $aliasName, string $oldIndexName, string $newIndexName): void
+    private function switchIndexAliasAndCleanup(string $aliasName, string $newIndexName): void
     {
         $params['body'] = [
             'actions' => [

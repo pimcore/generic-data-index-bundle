@@ -151,6 +151,104 @@ final class IndexLockTest extends Unit
         $this->assertSame('done', $result);
     }
 
+    public function testRunIfFreeRunsUnderTheLockAndReleasesIt(): void
+    {
+        $store = new RecordingLockStore();
+        $lock = $this->createIndexLock($store);
+        $heldDuringOperation = null;
+
+        $ran = $lock->runIfFree('index-synchronization', static function () use ($store, &$heldDuringOperation): void {
+            $heldDuringOperation = $store->getHeldResources();
+        });
+
+        $this->assertTrue($ran);
+        $this->assertSame([self::RESOURCE_PREFIX . 'index-synchronization'], $heldDuringOperation);
+        $this->assertSame([], $store->getHeldResources());
+    }
+
+    public function testRunIfFreeDoesNotWaitForALockAnotherProcessHolds(): void
+    {
+        $store = new RecordingLockStore();
+        $store->conflictOnNextSaves(1);
+        $lock = $this->createIndexLock($store);
+        $runs = 0;
+
+        $ran = $lock->runIfFree('index-synchronization', static function () use (&$runs): void {
+            ++$runs;
+        });
+
+        $this->assertFalse($ran);
+        $this->assertSame(0, $runs);
+        $this->assertSame(1, $store->getSaves(), 'the lock is tried once, not waited for');
+        $this->assertSame([], $store->getHeldResources());
+    }
+
+    public function testRunIfFreeDoesNotRunInsideTheSameLockOfThisProcess(): void
+    {
+        $store = new RecordingLockStore();
+        $lock = $this->createIndexLock($store);
+        $nestedRan = null;
+
+        $lock->runIfFree('index-synchronization', function () use ($lock, &$nestedRan): void {
+            $nestedRan = $lock->runIfFree('index-synchronization', static function (): void {
+                throw new RuntimeException('must not run');
+            });
+        });
+
+        $this->assertFalse($nestedRan);
+    }
+
+    public function testRunIfFreeReleasesTheLockWhenTheOperationThrows(): void
+    {
+        $store = new RecordingLockStore();
+        $lock = $this->createIndexLock($store);
+
+        try {
+            $lock->runIfFree('index-synchronization', static function (): void {
+                throw new RuntimeException('update failed');
+            });
+            $this->fail('the exception of the operation must propagate');
+        } catch (RuntimeException $e) {
+            $this->assertSame('update failed', $e->getMessage());
+        }
+
+        $this->assertSame([], $store->getHeldResources());
+    }
+
+    public function testAFailingLockStoreThrowsAnIndexLockExceptionFromRunIfFree(): void
+    {
+        $store = new RecordingLockStore();
+        $store->failSavesWith(new RuntimeException('MySQL server has gone away'));
+        $lock = $this->createIndexLock($store);
+
+        $this->expectException(IndexLockException::class);
+        $this->expectExceptionMessage('Taking the lock of "index-synchronization" failed');
+
+        $lock->runIfFree('index-synchronization', static fn () => null);
+    }
+
+    /**
+     * The lock of a synchronization of all indices is renewed by every copy attempt inside a single index: the
+     * refresh of that index renews every lock this process holds, and so does taking the lock of a further index.
+     */
+    public function testALockTakenWithRunIfFreeIsRenewedLikeTheOthersHeld(): void
+    {
+        $store = new RecordingLockStore();
+        $lock = $this->createIndexLock($store);
+        $resource = self::RESOURCE_PREFIX . 'index-synchronization';
+
+        $lock->runIfFree('index-synchronization', function () use ($lock, $store, $resource): void {
+            // Taking a lock with a lifetime renews it once itself.
+            $this->assertSame(1, $store->getRefreshesOf($resource));
+
+            $lock->run('pimcore_class', static fn () => null);
+            $this->assertSame(2, $store->getRefreshesOf($resource), 'taking the lock of an index renews it');
+
+            $lock->run('pimcore_class', static fn () => $lock->refresh('pimcore_class'));
+            $this->assertSame(4, $store->getRefreshesOf($resource), 'taking it again and a copy attempt renew it');
+        });
+    }
+
     public function testRefreshExtendsTheHeldLock(): void
     {
         $store = new RecordingLockStore();
@@ -328,6 +426,83 @@ final class IndexLockTest extends Unit
         }
 
         $this->fail('A lock taken over during the wait for a nested lock must stop the update');
+    }
+
+    /**
+     * A PHP fatal error - the OOM a large classification store mapping produced - does not run "finally", so the
+     * lock was left held for its full TTL: 75.6 minutes with the shipped reindex settings, during which every
+     * further mapping update of that index waits with one NOTICE to show for it. A shutdown release is the one
+     * hook a fatal still runs.
+     */
+    public function testAFatalDuringTheOperationReleasesTheLockThroughTheShutdownHook(): void
+    {
+        $store = new RecordingLockStore();
+        $registered = [];
+        $lock = new IndexLock(
+            new LockFactory($store),
+            1,
+            1,
+            static function (callable $release) use (&$registered): void {
+                $registered[] = $release;
+            }
+        );
+
+        $lock->run(self::ALIAS, function () use ($store, &$registered): void {
+            $this->assertCount(1, $registered, 'A shutdown release must be registered while a lock is held');
+            $this->assertSame([self::RESOURCE], $store->getHeldResources());
+
+            // what a fatal error leaves of the operation: no "finally", only the shutdown functions
+            ($registered[0])();
+
+            $this->assertSame(
+                [],
+                $store->getHeldResources(),
+                'The lock of an index whose mapping update died must not stay held for its TTL'
+            );
+        });
+    }
+
+    public function testTheShutdownHookReleasesNothingAfterANormalEnd(): void
+    {
+        $store = new RecordingLockStore();
+        $registered = [];
+        $lock = new IndexLock(
+            new LockFactory($store),
+            1,
+            1,
+            static function (callable $release) use (&$registered): void {
+                $registered[] = $release;
+            }
+        );
+
+        $lock->run(self::ALIAS, static function (): void {
+        });
+
+        $deletesAfterRun = $store->getDeletes();
+        ($registered[0])();
+
+        $this->assertSame($deletesAfterRun, $store->getDeletes(), 'Nothing is left to release after a clean run');
+    }
+
+    public function testTheShutdownReleaseIsRegisteredOnlyOnce(): void
+    {
+        $store = new RecordingLockStore();
+        $registrations = 0;
+        $lock = new IndexLock(
+            new LockFactory($store),
+            1,
+            1,
+            static function (callable $release) use (&$registrations): void {
+                ++$registrations;
+            }
+        );
+
+        $lock->run(self::ALIAS, static function (): void {
+        });
+        $lock->run(self::ALIAS, static function (): void {
+        });
+
+        $this->assertSame(1, $registrations, 'A worker process must not pile up a shutdown function per update');
     }
 
     private function createIndexLock(RecordingLockStore $store): IndexLock

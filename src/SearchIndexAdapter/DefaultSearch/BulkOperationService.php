@@ -19,6 +19,8 @@ use Pimcore\Bundle\GenericDataIndexBundle\Exception\BulkOperationException;
 use Pimcore\Bundle\GenericDataIndexBundle\Exception\IndexModeException;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\BulkOperationServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexQueue\SynchronousProcessingServiceInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Mapping\TotalFieldsLimitMessageService;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Mapping\TotalFieldsLimitMessageServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Traits\LoggerAwareTrait;
 use Pimcore\SearchClient\SearchClientInterface;
 
@@ -35,7 +37,9 @@ final class BulkOperationService implements BulkOperationServiceInterface
 
     public function __construct(
         private readonly SearchClientInterface $client,
-        private readonly SynchronousProcessingServiceInterface $synchronousProcessing
+        private readonly SynchronousProcessingServiceInterface $synchronousProcessing,
+        private readonly TotalFieldsLimitMessageServiceInterface $totalFieldsLimitMessageService =
+            new TotalFieldsLimitMessageService(),
     ) {
     }
 
@@ -111,7 +115,8 @@ final class BulkOperationService implements BulkOperationServiceInterface
                 $responseEncoded = json_encode($response, JSON_THROW_ON_ERROR);
 
                 throw new BulkOperationException(
-                    'Bulk operation produced errors: '. $responseEncoded
+                    $this->totalFieldsLimitMessageService->forBulkResponse($response)
+                    . 'Bulk operation produced errors: '. $responseEncoded
                 );
             }
         } catch (Exception $e) {

@@ -19,6 +19,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\ParseResultSubQuer
 use Pimcore\Bundle\GenericDataIndexBundle\Model\QueryLanguage\SubQueryResultList;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\IndexEntity;
 use Pimcore\Bundle\GenericDataIndexBundle\QueryLanguage\ProcessorInterface;
+use Pimcore\Model\User;
 
 /**
  * @internal
@@ -31,13 +32,15 @@ interface PqlAdapterInterface
 
     /**
      * @param ParseResultSubQuery[] $subQueries
+     * @param User|null $user if set, the sub-queries only match elements this user may view
      *
      * @throws ParsingException
      */
     public function processSubQueries(
         ProcessorInterface $processor,
         string $originalQuery,
-        array $subQueries
+        array $subQueries,
+        ?User $user = null
     ): SubQueryResultList;
 
     public function transformSubQuery(ParseResultSubQuery $subQuery, SubQueryResultList $subQueryResults): array;

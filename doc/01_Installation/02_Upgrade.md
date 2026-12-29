@@ -1,13 +1,186 @@
+---
+title: Upgrade Information
+description: Version-specific upgrade instructions and breaking changes for the Generic Data Index bundle.
+---
+
 # Upgrade Information
 
-Following steps are necessary during updating to newer versions.
+## Upgrade to 2026.4.0
 
-## Upgrade to 2.5.20
+### Requires Pimcore 2026.4
+
+- [Diagnostics] The bundle now requires `pimcore/pimcore` `^2026.4`, because its diagnostic checks implement the core
+  diagnostics contract (`Pimcore\Contracts\Diagnostics`). Generic Data Index 2026.4 is released together with
+  Pimcore 2026.4; upgrade both together. See [Diagnostics](../06_Diagnostics/README.md).
+
+### OpenSearch 3 and Elasticsearch 9
+
+- [Search] The functional test suites now run against OpenSearch 3 and Elasticsearch 9 in the highest-dependencies
+  CI job; OpenSearch 2 and Elasticsearch 8.12.2 stay covered by the lowest-dependencies job. The bundle now
+  requires `pimcore/opensearch-client` `^2026.4` (lifts the `opensearch-php` `< 2.4` pin) and
+  `pimcore/elasticsearch-client` `^2026.4` (allows the 9.x `elasticsearch/elasticsearch` client). Elasticsearch 9
+  works with either client major: the 9.x client natively, or the 8.x client through Elastic's REST API
+  compatibility mode (one major back). A 9.x client is rejected by an Elasticsearch 8 cluster; see the client
+  bundles' upgrade notes.
+- **Staying on Elasticsearch 8 or OpenSearch 2:** the client bundles widen their constraints instead of raising
+  them, but a plain `composer update` resolves the newest allowed client. A 9.x `elasticsearch/elasticsearch`
+  client is rejected by an Elasticsearch 8 cluster, so pin it in the project's root `composer.json` before the
+  next update. The OpenSearch client needs no pin: every opensearch-php 2.x release supports OpenSearch 2.
+
+  ```json
+  {
+      "require": {
+          "elasticsearch/elasticsearch": "^8.12"
+      }
+  }
+  ```
+
+- [OpenSearch 3] Indices created on OpenSearch 3 default to derived source for `knn_vector` fields
+  (`index.knn.derived_source.enabled: true`). OpenSearch documents nested fields as unsupported for derived
+  source; set `index.knn.derived_source.enabled: false` in the bundle's index settings if reads of nested
+  vectors fail.
+- [Elasticsearch 9] Indices created on Elasticsearch 9.1.7 / 9.2 and later exclude `dense_vector` values from
+  `_source` (`index.mapping.exclude_source_vectors`); request vectors through `fields` or
+  `_source.exclude_vectors: false`.
+- Local test harness: `tests/bin/docker-compose.yaml` reads `OPENSEARCH_VERSION` (default `2`) and
+  `ELASTICSEARCH_VERSION` (default `8.12.2`), for example
+  `OPENSEARCH_VERSION=3 ./init-functional-tests.sh <token>`.
+
+### Re-indexing recommended
+
+- [Indexing] Fixed: localized fields inside object bricks, field collections and blocks were normalized with the
+  class-level localized field definitions instead of the container's. Their values were indexed unconverted
+  (relations as empty objects), or converted with the type of a class-level localized field of the same name. Their
+  mapping (`localizedfields.<language>.<field>`) did not match the documents (`localizedfields.<field>.<language>`),
+  so the values were only mapped dynamically, and filtering or sorting a localized object brick column in the
+  Studio grid found nothing or failed.
+- [Indexing] They are now mapped and indexed like the class-level localized fields, without the `localizedfields`
+  level: `<container path>.<field>.<language>`, for example `bricks.SaleInformation.title.en`. This is the key the
+  Studio grid filters and sorts object brick columns by. Values of data types without a Generic Data Index adapter
+  are no longer indexed there.
+- [Indexing] In `query_store` mode, calculated values inside object bricks, field collections and blocks are always
+  calculated live. Before, one with the same name as a class-level localized calculated value got the class-level
+  value.
+- [Indexing] The mapping of classes with localized fields inside object bricks, field collections or blocks changes.
+  Re-indexing is recommended, not required: nothing that worked before breaks without it. Without it, the Studio grid
+  opens and its filters and sorting keep working, but localized object brick fields stay as they were: elements not
+  saved since the update are not found by filters on them, and sorting by them fails until the first element is saved
+  with the new version. Run `generic-data-index:deployment:reindex` after the update to fix this; it re-indexes only
+  the classes whose mapping changed. Saving such a class in the class editor has the same effect.
+  `generic-data-index:update:index -c <class id> -r` builds the index from scratch; `deployment:reindex` copies the
+  existing documents into the new index first, so the old `localizedfields` fields stay in its mapping (with values
+  only until the elements are re-indexed).
+- [Indexing] Without the re-index, elements saved with the new version are indexed at the new paths and are found and
+  sorted, but these paths are mapped dynamically: the first value decides the type. A decimal in a field first
+  indexed with a whole number is indexed as a whole number, and a text in a field first indexed with a date-like
+  value is rejected, so the element is not updated in the index (logged as `mapper_parsing_exception`).
+- [Indexing] The old path `<container path>.localizedfields.<field>.<language>` (for example
+  `bricks.SaleInformation.localizedfields.title.en`) is no longer indexed. The documents of these elements change
+  when they are re-indexed or saved again: the `localizedfields` level disappears and the values move next to the
+  container's other fields. Update PQL queries, saved filters and `UpdateIndexDataEvent` / `ExtractMappingEvent`
+  listeners that use the old path. `generic-data-index:status` shows the affected indices as mapping not current
+  until the re-index. The index format of class-level localized fields is unchanged.
+- [Indexing] Snapshots exported before the update are refused for these classes, and `--force` skips them: export
+  them again after the re-index.
+- [Indexing] The mapping of a localized classification store declared only the `default` node under each group,
+  while the documents are written per language. It now declares `default` plus every valid language — `default`
+  carrying every indexed key of the group, a language node the localized ones.
+- [Indexing] The classification store's nested root is now declared with `dynamic: false`: a group, language or key
+  that is not declared is kept in `_source` but is not indexed. The consequence to plan for is that a newly
+  configured key is **not filterable until the next mapping update**.
+- [Indexing] Four actions rebuild the mapping *and* re-queue the class, so values entered in the meantime become
+  filterable without a manual re-index: saving the class definition, `generic-data-index:deployment:reindex`,
+  `generic-data-index:update:index`, and a change of the valid languages. `generic-data-index:reindex` is not one of
+  them — it copies the documents natively and queues nothing, so run `update:index` instead of it, or after it.
+- [Indexing] New: a classification store key whose own definition carries the JSON boolean `"indexed": false` is no
+  longer mapped and no longer written to the document, in every group it is assigned to. The `indexed` entry of a
+  key–group relation's metadata is not read.
+- [Indexing] Values of a group that is active on an object but not among the field's allowed groups are no longer
+  filterable, from the first mapping built from scratch. They are still written and stay readable in `_source`. Add
+  the group to the field's allowed groups and re-index to restore filtering.
+- [Indexing] Flipping a key's localization or index flag changes the class mapping but fires no event this bundle
+  listens to: apply it with `generic-data-index:deployment:reindex` or `generic-data-index:update:index`. Language
+  nodes an earlier mapping declared are dropped only when the mapping is rebuilt from scratch (`update:index -r`).
+- [Indexing] A localized key is declared once per valid language, so a large store can hit
+  `index.mapping.total_fields.limit` when the index is created or the mapping is updated. Restrict the field's
+  allowed groups, mark keys that need no language as not localized, or raise the limit — see
+  [Total Fields Limit](../02_Configuration/03_Index_Management.md#total-fields-limit).
+- [Indexing] A class whose only language-dependent data is a classification store with at least one localized key
+  now changes its checksum when the valid languages change, so `deployment:reindex` picks it up by itself where it
+  used to skip it. A language change can therefore reindex more classes than before.
+
+### Workflow places: run `update:index` right after the deployment
+
+- [Indexing] Places of workflows using the `state_table` marking store are indexed in the new system field
+  `workflowPlaces` (keyword per workflow name), see
+  [Workflow Places](../04_Searching_For_Data_In_Index/README.md#workflow-places).
+  Run `bin/console generic-data-index:update:index` to update the mapping and fill the field for existing elements.
+  Run it right after the deployment: elements indexed before the mapping is updated get a dynamic `text` mapping for
+  the new field, and the later update to `keyword` then needs a full re-index.
+  The `workflowPlaces` mapping depends on the configured `state_table` workflows. It is not part of the class mapping
+  checksum, so `generic-data-index:deployment:reindex` does not reindex every class because of it: run
+  `generic-data-index:update:index` after adding or removing a `state_table` workflow.
+- [Indexing] Snapshots exported before the update are still accepted, but importing one writes its documents as they
+  were exported, without `workflowPlaces`. Export snapshots again after the update, or run
+  `generic-data-index:update:index` again after importing an older snapshot.
+- [Indexing] `SettingsStoreServiceInterface` has two new methods, `getWorkflowPlacesMappingChecksum()` and
+  `storeWorkflowPlacesMappingChecksum()`: custom implementations must add them.
+
+### Synchronizing all indices without the console
+
+- [Indexing] New service `Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexSyncServiceInterface`:
+  `syncAll()` does what `generic-data-index:update:index` does without `-r`. It updates the mappings of all class
+  definitions, assets and documents, adds every element to the index queue, dispatches the queue messages and
+  refreshes the global aliases, so an application can start a synchronization without console access. Studio uses it
+  for **System > Synchronize Search Index** (permission `system_settings`); that needs Studio Backend and Studio UI
+  2026.4, which are released together with this version.
+- [Indexing] Existing indices are kept and updated in place and keep serving searches while the workers re-index. As
+  with the command, an index whose changed mapping cannot be applied to the documents it already holds is recreated
+  and refilled; `index_service.reindex_settings.mapping_change_strategy` decides how, see
+  [Field Type Changes](../03_Reindexing/README.md#field-type-changes).
+- [Indexing] `syncAll()` returns once everything is queued, not once the queue is processed: follow the progress with
+  `generic-data-index:status` (indices are `rebuilding` until the workers have processed the queue, see
+  [Index Status](../02_Configuration/03_Index_Management.md#index-status)). A synchronization queues every element
+  again, so run it when needed, not on a schedule.
+- [Indexing] Only one synchronization runs at a time: while one is running, `syncAll()` throws the new
+  `IndexSyncAlreadyRunningException` instead of waiting. It is also thrown when another update took the lock of a
+  running synchronization over. The lock is an index lock: it lives as long as the longest copy attempt of the
+  `reindex_settings` and is renewed before and after every index and by every further copy attempt.
+- [Indexing] No action is required, nothing existing changes. The `@internal` interfaces
+  `IndexUpdateServiceInterface` (new method `setIndexUpdateListener()`, which is called before and after every index
+  update) and `IndexLockInterface` (new method `runIfFree()`, a variant of `run()` that does not wait for a lock
+  another process holds) have a new method each: custom implementations or decorators of them must add them.
+
+## Upgrade to 2026.4.1
+- [Indexing] Data object password fields are no longer indexed: no search index adapter is registered for the
+  `password` type any more, so these fields are left out of the index mapping and the index documents (top level,
+  localized fields, blocks, field collections, object bricks and classification stores), like encrypted fields.
+  Filtering or sorting on a password field via the search or PQL no longer matches anything. Indices of existing
+  installations still contain the values written before, so reindex the affected classes after the update:
+  `bin/console generic-data-index:deployment:reindex` reindexes the classes whose mapping changed; for password keys
+  in classification stores, or when in doubt, run `bin/console generic-data-index:update:index` for a full reindex.
+  Registering an own search index adapter for the `password` type puts the stored values into the index again.
+
+## Upgrade to 2026.3.7
 - [Indexing] `deployment:reindex` and a class save create the index of a class that has a stored mapping checksum but no
   index (before, the run skipped the class and failed on the missing index). `ClassDefinitionReindexService` takes a
   `SearchIndexServiceInterface` as an additional constructor argument.
 
-## Upgrade to 2.5.18
+## Upgrade to 2026.3.6
+- [Indexing] Indexing an object no longer loads the elements its relation fields point to (`manyToManyObjectRelation`,
+  `manyToManyRelation`, `reverseObjectRelation`): their type and id, the only values the index stores, are read from
+  the relation table with a few bulk queries. Measured with 5,000 relations, building the index document took 0.1 s
+  and 8 queries instead of 11.5 s and 20,003 queries. The index documents stay the same, so no reindex is needed.
+  **This needs `pimcore/pimcore` 2026.3.3 or later** (`LightweightRelationLoadingInterface`). With an older version,
+  relation fields are indexed as before, by loading the related elements.
+  The related elements are still loaded when the relation value is already in memory (unsaved changes), when the
+  project overrides the getter or `get()` of the class or implements `PreGetValueHookInterface`, for relations inside
+  localized fields, object bricks, field collections and blocks, and for advanced many-to-many relations. A listener of
+  `UpdateIndexDataEvent` that reads the relation (for example to add the names of the related elements to the custom
+  fields) loads them as well. `DataObjectNormalizer` takes a `RelationSummaryServiceInterface` as its last
+  constructor argument.
+
+## Upgrade to 2026.3.5
 - [Messenger] A copy that runs out of its budget (`reindex_settings.max_polls` × `poll_interval`) is no longer
   retried with the same budget: the class mapping and language messages report it as unrecoverable, so the message
   goes to the failed transport right away. Raise `max_polls`, then retry it with `messenger:failed:retry`. The
@@ -63,10 +236,13 @@ Following steps are necessary during updating to newer versions.
   fails and no further field can be left out (after at most 3 attempts). System fields are never left out: if their
   old values don't fit, the index is recreated. The documents stay searchable; the left-out fields are empty, so
   filters and sorting on them find nothing, until the messenger workers have rebuilt all objects of the class from the
-  database. The copy blocks the messenger worker that handles the class mapping message for about 1.2 ms per document
-  (measured: 100,000 documents of about 6 KB in 2 minutes, 300,000 in 6 minutes on a development machine with
-  OpenSearch 2); the rebuild runs at the usual indexing rate. See the
-  [Reindexing Guide](../03_Reindexing/README.md#field-type-changes).
+  database. The copy blocks the messenger worker that handles the class mapping message for about 1.5 ms per document
+  (measured: 100,000 documents of about 6 KB in about 2.5 minutes on a development machine with OpenSearch 2); the
+  rebuild runs at the usual indexing rate. See the [Reindexing Guide](../03_Reindexing/README.md#field-type-changes).
+- [Indexing] Upgrading from a version before 2026.2.8: the numeric mapping change of 2026.2.8 (`float` to `double`, or
+  `long` for integer fields) is applied by the odd/even copy as well. Both keep their values, so the indices stay
+  complete. Typed `CalculatedValue` fields of 2026.2.9 (text to a number, boolean or date) are left out of the copy
+  and filled again by the rebuild.
 - [Commands] Behavior change: `generic-data-index:reindex` now adds all elements of an index to the index queue if its
   copy left out fields, the index had to be created empty, or a custom index handler applied the mapping, and prints a
   notice per index. Before, it never filled the index queue. Operators who relied on that need messenger workers running
@@ -90,7 +266,7 @@ Following steps are necessary during updating to newer versions.
   after a field type change, queue the elements of the index (for example with
   `generic-data-index:update:index -c <class id>`), or the stripped fields stay empty.
 
-## Upgrade to 2.5.16
+## Upgrade to 2026.3.4
 - [Searching] New optional setting `search_settings.full_text_search_fields`: the fields a full-text search runs
   against when it does not name fields itself. Use it on indices with many fields, where the expansion over all fields
   makes searches slow or exceeds the field expansion limit. Without it nothing changes. See
@@ -98,7 +274,12 @@ Following steps are necessary during updating to newer versions.
 - [Searching] Search and count requests where some shards failed are logged as a warning on the
   `pimcore_generic_data_index` log channel. The response itself is unchanged.
 
-## Upgrade to 2.5.15
+## Upgrade to 2026.3.3
+- [Commands] `generic-data-index:deployment:reindex` has new opt-in options (`--all`, `--assets`, `--dry-run`, …) that
+  also cover the folder, asset and document indices and `index_settings`. Without options nothing changes. See
+  [Deployment and Index Management](../02_Configuration/03_Index_Management.md#deployment-and-index-management).
+- [Indexing] A native reindex now fails if the new index cannot be created (e.g. invalid `index_settings`) instead of
+  switching to an index with dynamic mapping.
 - [Indexing] New **index status**: `IndexStatusServiceInterface` reports per index whether it is complete, rebuilding
   (with the progress in percent), copying, degraded, incomplete or missing, with the counts it is derived from;
   `IndexCompleteEvent` fires in the messenger worker that processes the last batch of a queued full rebuild. See
@@ -117,18 +298,30 @@ Following steps are necessary during updating to newer versions.
   `SearchIndexServiceInterface::countDocuments()` and `getReindexTasks()`, `SettingsStoreServiceInterface::removeIndexState()`,
   `replaceIndexState()` and `removeIndexStateIfEquals()`, `IndexStateServiceInterface::isMappingCurrent()`.
 
-## Upgrade to 2.5.14
+## Upgrade to 2026.3.2
+- [Permissions] Searches that check a permission other than `list` (for example `byId()`, which checks `view`) no
+  longer return the parent elements of a user's workspaces. As in Pimcore core, only `list` includes them, so the
+  tree can show the way down to an allowed element. Requires `pimcore/studio-backend-bundle` 2026.3.2 or later:
+  older versions load the folder of grids and the advanced search with `byId()` and return `404` for users who may
+  only list it, for example the root folder.
 - [Permissions] Fixed: a workspace now only applies to its own path and the paths below it. Before, the permission
   check also applied it to any path that merely contained the workspace path (for example `/Products` to
   `/Archive/Products/2024`), and the search query treated a workspace such as `/Products2` as lying below
   `/Products`. Effective permissions and search results for elements below such paths change accordingly.
-- [Commands] `generic-data-index:deployment:reindex` has new opt-in options (`--all`, `--assets`, `--dry-run`, …) that
-  also cover the folder, asset and document indices and `index_settings`. Without options nothing changes. See
-  [Deployment and Index Management](../02_Configuration/03_Index_Management.md#deployment-and-index-management).
-- [Indexing] A native reindex now fails if the new index cannot be created (e.g. invalid `index_settings`) instead of
-  switching to an index with dynamic mapping.
 
-## Upgrade to 2.5.13
+## Upgrade to 2026.3.0
+
+- [Searching] Added the `SearchBodyProcessorInterface` extension point (tag
+  `pimcore.generic_data_index.search_body_processor`, autoconfigured) to transform the serialized
+  search body for every search and count request.
+- [Elasticsearch] Raised the minimum supported Elasticsearch server version to `8.12.2`
+  (`pimcore/elasticsearch-client` `^2026.3` now requires the `elasticsearch/elasticsearch` client library `^8.12`).
+- Added command `generic-data-index:cleanup:unused-indices` to delete managed indices not referenced by any alias.
+- [Searching] Element search result items now expose the relevance score via the new
+  `ScoreAwareResultItemInterface`.
+- [Searching] The search result models now expose `getMaxScore()`
+
+## Upgrade to 2026.2.10
 - [Commands] Added `generic-data-index:snapshot:export` and `generic-data-index:snapshot:import`. Export writes every
   search index into a portable, gzipped JSON-lines bundle (plus a manifest) in a configurable Flysystem storage, so a
   bundle can be moved between installations without a full reindex. Import recreates the local indices from the
@@ -142,6 +335,65 @@ Following steps are necessary during updating to newer versions.
   `var/generic-data-index/snapshots`.
 - [Bug] `generic-data-index:status` (and any caller of `IndexStatsService::getStats()`) no longer fails with
   "Undefined array key aggregations" when no search index exists yet.
+
+## Upgrade to 2026.2.9
+
+### Re-indexing required
+
+- [Indexing] `CalculatedValue` fields are no longer always mapped as text/keyword: fields configured with
+  element type `boolean` are now mapped as `boolean`, `numeric` as `double` and `date` as `date`
+  (`strict_date_time_no_millis`). The text-based element types (`input`, `textarea`, `html` — including the
+  default) keep the existing text/keyword mapping. This makes term filters, aggregations and the Studio grid
+  filters work on typed calculated fields.
+- The mapping change is applied by `bin/console generic-data-index:update:index`: the search engine rejects the
+  in-place mapping update, so the command copies the affected data object indices (odd/even copy; see the
+  [Reindexing Guide](../03_Reindexing/README.md) for when an index is recreated instead) and queues all elements for
+  re-indexing. On large indices, see the
+  [Operations Guide](../02_Configuration/07_Operations_Guide.md#bundle-upgrades-that-change-mappings).
+
+## Upgrade to 2026.2.8
+
+### Re-indexing required
+
+- [Indexing] `Numeric`, `NumericRange`, `QuantityValue` and `Slider` fields are no longer mapped as 32-bit `float`.
+  Fields configured as integer are now mapped as `long`, all other ones (including `Slider`) as `double`. This prevents
+  exact-match filters on large integers (for example customer or account IDs above 2^24) from returning
+  neighbouring values that shared the same rounded `float` representation.
+- The mapping change is applied by `bin/console generic-data-index:update:index`: the search engine rejects the
+  in-place mapping update, so the command copies the affected data object indices (odd/even copy; see the
+  [Reindexing Guide](../03_Reindexing/README.md) for when an index is recreated instead) and queues all elements for
+  re-indexing. On large indices, see the
+  [Operations Guide](../02_Configuration/07_Operations_Guide.md#bundle-upgrades-that-change-mappings).
+
+## Upgrade to 2026.1.0
+
+### PHP and Dependency Requirements
+
+- Added support for `PHP` `8.5`.
+- Removed support for `PHP` `8.3` and Symfony `v6`.
+
+### Removed ExtJS / Admin Classic
+
+- `PimcoreGenericDataIndexBundle` no longer implements `PimcoreBundleAdminClassicInterface`.
+- Removed `BundleAdminClassicTrait`.
+
+### Interface Changes
+
+- Added optional `bool $forceReload = false` parameter to the `byId()` method on the following interfaces:
+  - `AssetSearchServiceInterface::byId(int $id, ?User $user = null, bool $forceReload = false)`
+  - `DataObjectSearchServiceInterface::byId(int $id, ?User $user = null, bool $forceReload = false)`
+  - `DocumentSearchServiceInterface::byId(int $id, ?User $user = null, bool $forceReload = false)`
+  - `ElementSearchServiceInterface::byId(ElementType $elementType, int $id, ?User $user = null, bool $forceReload = false)`
+- [Indexing] **BC Break**: `IndexQueueRepository::generateSelectQuery()` signature changed. The method now accepts an associative `$columnAliases` array (`alias => expression`) instead of the previous positional `$fields` array with a separate `$idField` parameter. Passing a numerically-indexed array will throw an `InvalidArgumentException`. All enqueue methods in `EnqueueService` and the element type adapters (`AssetTypeAdapter`, `DocumentTypeAdapter`, `DataObjectTypeAdapter`) have been updated accordingly. The `quoteParameters()` helper method has been removed.
+
+### Installer / Messenger Transport Changes
+
+- The bundle installer now implements `PostInstallCommandsProviderInterface`. The post-install command
+  `generic-data-index:update:index -r` is automatically executed during `pimcore:install` when using
+  Install Profiles. Manual execution after `pimcore:bundle:install` is still required.
+- The messenger transport DSN is now configurable via the `%pimcore.messenger.transport_dsn_prefix%`
+  container parameter (env: `PIMCORE_MESSENGER_TRANSPORT_DSN_PREFIX`) instead of being hardcoded to
+  `doctrine://default`.
 
 ## Upgrade to 2.5.9
 - [Indexing] Moving or renaming an element with children now rewrites the children's `path`/`fullPath` in the search
@@ -212,77 +464,108 @@ bin/console generic-data-index:update:index -r
 ```
 
 ## Upgrade to 2.2.0
-- [Indexing] Added `id` column as new primary key to `generic_data_index_queue`. Please make sure to execute migrations.
-- [Searching] Added `trackTotalHits` parameter to `DefaultSearchService` and `SearchExecutionService`. The default value is true, which means that total hits will always be computed accurately, even if they exceed the search engines threshold for accurate hit calculation. Change this parameter to `null`, to use the default threshold, pass an integer value to set a specific one.
+
+- **[Indexing]** Added `id` column as new primary key to `generic_data_index_queue`.
+  Run migrations after updating.
+- **[Searching]** Added `trackTotalHits` parameter to `DefaultSearchService` and
+  `SearchExecutionService`. Default value: `true` (always compute accurate total hits,
+  even beyond the search engine's threshold). Set to `null` to use the engine's default
+  threshold, or pass an integer for a specific limit.
 
 ## Upgrade to 2.1.0
+
 - Added support for Symfony 7
-- [Indexing] Added sort index for documents
-- [Indexing] Improved indexing of field collections to prevent mapping conflicts when properties have the same name but different types
-- Execute the following command to reindex all elements to be able to use all new features:
-  ```bin/console generic-data-index:update:index -r```
+- **[Indexing]** Added sort index for documents
+- **[Indexing]** Improved field collection indexing to prevent mapping conflicts when
+  properties share a name but differ in type
+- Reindex all elements to use the new features:
+  ```bash
+  bin/console generic-data-index:update:index -r
+  ```
 
 ## Upgrade to 2.0.0
-- [Indexing] Added inherited fields indicator to data object indexing
-- [Indexing] Added functionality to enqueue dependent items
-- [Indexing] Added class ID field for data object elements
-- [Indexing] Added prefix for index names of data objects, these names changed from e.g. `pimcore_car` to `pimcore_data-object_car`. Old indexes are **not deleted** automatically. You need to delete them manually if necessary.
-- [Searching] Added new `ClassIdsFilter` modifier to search for data object elements by class ID or class name
-- Added a new method `isElementLocked()` to the `ElementLockService`, which provides functionality to retrieve element locked status based on the index data
-- Execute the following command to reindex all elements to be able to use all new features:
-  ```bin/console generic-data-index:update:index -r```
-  
-### BC-Breaks
-- Removed deprecated alias `generic-data-index.opensearch-client` and replaced it with `generic-data-index.search-client`
-- Removed all deprecated classes from OpenSearch namespaces and replaced them with DefaultSearch namespace instead.
-  - `Pimcore\Bundle\GenericDataIndexBundle\Model\OpenSearch` -> `Pimcore\Bundle\GenericDataIndexBundle\Model\DefaultSearch`
-  - `Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\OpenSearch` -> `Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\DefaultSearch`
-- Removed deprecated class `Pimcore\Bundle\GenericDataIndexBundle\Exception\OpenSearch\SearchFailedException` please use `Pimcore\Bundle\GenericDataIndexBundle\Exception\OpenSearch\SearchFailedException` instead
-- Removed deprecated class `Pimcore\Bundle\GenericDataIndexBundle\Attribute\OpenSearch\AsSearchModifierHandler` please use `Pimcore\Bundle\GenericDataIndexBundle\Attribute\Search\AsSearchModifierHandler` instead
-- Removed deprecated class `Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\OpenSearch\Asset\FieldDefinitionAdapter\AbstractAdapter` please use `Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\Asset\FieldDefinitionAdapter\AbstractAdapter` instead
-- Removed deprecated class `Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\OpenSearch\DataObject\FieldDefinitionAdapter\AbstractAdapter` please use `Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\DefaultSearch\DataObject\FieldDefinitionAdapter\AbstractAdapter` instead
-- Added default prefix `data-object_` prefix to all data object class definition index names. This change is necessary to avoid conflicts with other index names.
-- Add element type to the `getIds` method of `Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Element\SearchResult\ElementSearchResult`
-- Added `getSpecialPermissions` method to `Pimcore\Bundle\GenericDataIndexBundle\Service\Permission\ElementPermissionServiceInterface` to get special permissions workspace language permissions for elements
-- Removed layout permission from `Pimcore\Bundle\GenericDataIndexBundle\Permission\DataObjectPermissions` as they are not index relevant
-- Removed property `isLocked` from Index for elements as it needs to be dynamically calculated
-- Changed workspace permissions evaluation in order to align more with the Pimcore Classic bundle permission system
 
-#### Interface changes
-- Added `PermissionTypes $permissionType` parameter with default type `PermissionTypes::LIST` to
-- `AssetSearchServiceInterface::search` method
-- `DocumentSearchServiceInterface::search` method
-- `DataObjectSearchServiceInterface::search` method
-- `ElementSearchServiceInterface::search` method
-- Search services `byId` methods now return elements based on the `PermissionTypes::VIEW` permission
-- Added type specific interfaces for searches to avoid mixing up different search types in search services
-  - `AssetSearch` now implements `AssetSearchInterface`
-  - `DocumentSearch` now implements `DocumentSearchInterface`
-  - `ElementSearch` now implements `ElementSearchInterface`
-- Search services now require the specific search type for the search
-  - `AssetSearchServiceInterface::search` now requires a `AssetSearchInterface`
-  - `DocumentSearchServiceInterface::search`  now requires a `DocumentSearchInterface`
-  - `ElementSearchServiceInterface::search`  now requires a `ElementSearchInterface`
-- `SearchProviderInterface` now returns type specific search interfaces
+- **[Indexing]** Added inherited fields indicator to data object indexing
+- **[Indexing]** Added functionality to enqueue dependent items
+- **[Indexing]** Added class ID field for data object elements
+- **[Indexing]** Index name prefix changed from e.g. `pimcore_car` to
+  `pimcore_data-object_car`. Old indices are **not deleted** automatically -
+  delete them manually if necessary.
+- **[Searching]** Added `ClassIdsFilter` modifier to filter data objects by class ID
+  or class name
+- Added `isElementLocked()` to `ElementLockService` for retrieving element lock status
+  from the index
+- Reindex all elements to use the new features:
+  ```bash
+  bin/console generic-data-index:update:index -r
+  ```
 
+### Breaking Changes
+
+- Removed deprecated alias `generic-data-index.opensearch-client`.
+  Use `generic-data-index.search-client` instead.
+- Replaced all deprecated OpenSearch namespace classes with DefaultSearch equivalents:
+  - `Pimcore\...\Model\OpenSearch` → `Pimcore\...\Model\DefaultSearch`
+  - `Pimcore\...\Enum\SearchIndex\OpenSearch` → `Pimcore\...\Enum\SearchIndex\DefaultSearch`
+- Removed deprecated class `Pimcore\...\Exception\OpenSearch\SearchFailedException`.
+  Use `Pimcore\...\Exception\DefaultSearch\SearchFailedException` instead.
+- Removed deprecated class `AsSearchModifierHandler` from OpenSearch namespace.
+  Use `Pimcore\...\Attribute\Search\AsSearchModifierHandler` instead.
+- Removed deprecated `AbstractAdapter` classes from OpenSearch namespace.
+  Use `Pimcore\...\SearchIndexAdapter\DefaultSearch\...\AbstractAdapter` instead.
+- Added default `data-object_` prefix to all data object class definition index names
+  to avoid conflicts with other index names.
+- Added element type parameter to `getIds` method of `ElementSearchResult`.
+- Added `getSpecialPermissions` method to `ElementPermissionServiceInterface`
+  for workspace language permissions.
+- Removed layout permission from `DataObjectPermissions` (not index-relevant).
+- Removed `isLocked` property from index elements (now dynamically calculated).
+- Changed workspace permissions evaluation to align with Admin Classic permission system.
+
+#### Interface Changes
+
+- Added `PermissionTypes $permissionType` parameter (default: `PermissionTypes::LIST`) to:
+  - `AssetSearchServiceInterface::search`
+  - `DocumentSearchServiceInterface::search`
+  - `DataObjectSearchServiceInterface::search`
+  - `ElementSearchServiceInterface::search`
+- Search service `byId` methods now return elements based on `PermissionTypes::VIEW`
+- Added type-specific interfaces:
+  - `AssetSearch` → `AssetSearchInterface`
+  - `DocumentSearch` → `DocumentSearchInterface`
+  - `ElementSearch` → `ElementSearchInterface`
+- Search services now require type-specific search objects:
+  - `AssetSearchServiceInterface::search` requires `AssetSearchInterface`
+  - `DocumentSearchServiceInterface::search` requires `DocumentSearchInterface`
+  - `ElementSearchServiceInterface::search` requires `ElementSearchInterface`
+- `SearchProviderInterface` now returns type-specific search interfaces.
 
 ## Upgrade to 1.3.0
-- [Indexing] Added support for Elasticsearch in parallel to Opensearch. Opensearch remains the default search technology. If you are using Elasticsearch, you need to update your symfony configuration as follows:
-```yml 
+
+- **[Indexing]** Added Elasticsearch support alongside OpenSearch (OpenSearch remains
+  the default). To use Elasticsearch, update your Symfony configuration:
+
+```yaml
 pimcore_generic_data_index:
   index_service:
     client_params:
       client_name: default
       client_type: 'elasticsearch'
 ```
-- [Indexing] Introduced new service alias `generic-data-index.search-client`. This will replace deprecated alias `generic-data-index.opensearch-client` which will be removed in the next major version. 
-The new service alias can be used to inject the search client into your services. This search client is an instance of `Pimcore\SearchClient\SearchClientInterface` which is a common interface for OpenSearch and Elasticsearch clients.
-- Classes under OpenSearch namespaces are now deprecated and will be removed in the next major version. Please use the classes under the DefaultSearch namespace instead.
-- Execute the following command to reindex all elements to be able to use all new features or when switching between OpenSearch and Elasticsearch:
 
-  ```bin/console generic-data-index:update:index```
+- **[Indexing]** Introduced service alias `generic-data-index.search-client`, replacing
+  the deprecated `generic-data-index.opensearch-client` (removed in 2.0). The alias
+  provides a `Pimcore\SearchClient\SearchClientInterface` instance compatible with both
+  OpenSearch and Elasticsearch.
+- OpenSearch namespace classes are deprecated. Use DefaultSearch namespace instead.
+- Reindex all elements after upgrading or switching search engines:
+  ```bash
+  bin/console generic-data-index:update:index
+  ```
 
 ## Upgrade to 1.1.0
-- Execute the following command to reindex all elements to be able to use all new features:
 
-  ```bin/console generic-data-index:update:index```
+- Reindex all elements to use the new features:
+  ```bash
+  bin/console generic-data-index:update:index
+  ```

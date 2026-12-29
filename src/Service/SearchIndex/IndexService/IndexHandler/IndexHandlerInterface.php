@@ -15,6 +15,7 @@ namespace Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexService
 
 use Exception;
 use JsonException;
+use Pimcore\Bundle\GenericDataIndexBundle\Exception\DefaultSearch\ReindexFailedException;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\Mapping\MappingDiff;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\Mapping\MappingUpdateResult;
 use Pimcore\Model\DataObject\ClassDefinition;
@@ -48,8 +49,21 @@ interface IndexHandlerInterface
      * A handler that overrides reindexMapping() reports an unknown outcome, which requires the rebuild too.
      *
      * @throws Exception
+     * @throws ReindexFailedException
      */
     public function reindexMappingWithResult(
+        ?ClassDefinition $context = null,
+        ?array $mappingProperties = null
+    ): MappingUpdateResult;
+
+    /**
+     * Applies the mapping in place, like {@see updateMapping()}, but reports the outcome. A class-definition
+     * mapping that drops a property of the live index takes the copy of {@see reindexMappingWithResult()}.
+     *
+     * @throws Exception
+     * @throws ReindexFailedException
+     */
+    public function updateMappingWithResult(
         ?ClassDefinition $context = null,
         ?array $mappingProperties = null
     ): MappingUpdateResult;

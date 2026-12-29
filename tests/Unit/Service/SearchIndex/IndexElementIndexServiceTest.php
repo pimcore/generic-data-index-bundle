@@ -17,7 +17,10 @@ use Codeception\Test\Unit;
 use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\MockObject\MockObject;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\ElementType;
+use Pimcore\Bundle\GenericDataIndexBundle\Exception\DefaultSearch\SearchFailedException;
+use Pimcore\Bundle\GenericDataIndexBundle\Model\DefaultSearch\Debug\SearchInformation;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\DataObject\SearchResult\DataObjectSearchResultItem;
+use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\Interfaces\AdapterSearchInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\BulkOperationServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\Search\SearchService\DataObject\DataObjectSearchServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\Search\SearchService\Document\DocumentSearchServiceInterface;
@@ -25,6 +28,8 @@ use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexElementIndexS
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\SearchIndexConfigServiceInterface;
 use Pimcore\Bundle\StaticResolverBundle\Db\DbResolverInterface;
 use Pimcore\Model\DataObject\AbstractObject;
+use Pimcore\Model\Document;
+use Psr\Log\LoggerInterface;
 
 /**
  * Issue #389: updateSiblings() and resetChildrenIndexBy() run inside the save request, so every search
@@ -43,13 +48,19 @@ final class IndexElementIndexServiceTest extends Unit
 
     private DataObjectSearchServiceInterface&MockObject $dataObjectSearchService;
 
+    private DocumentSearchServiceInterface&MockObject $documentSearchService;
+
     private Connection&MockObject $connection;
+
+    private LoggerInterface&MockObject $logger;
 
     protected function _before(): void
     {
         $this->bulkOperationService = $this->createMock(BulkOperationServiceInterface::class);
         $this->dataObjectSearchService = $this->createMock(DataObjectSearchServiceInterface::class);
+        $this->documentSearchService = $this->createMock(DocumentSearchServiceInterface::class);
         $this->connection = $this->createMock(Connection::class);
+        $this->logger = $this->createMock(LoggerInterface::class);
     }
 
     /**
@@ -146,6 +157,60 @@ final class IndexElementIndexServiceTest extends Unit
         $this->createService()->resetChildrenIndexBy($parent);
     }
 
+    /**
+     * An unreachable search index must not fail the save: the element is already stored, and the sibling indexes
+     * are repaired by the next reindex.
+     */
+    public function testUpdateSiblingsSkipsAndLogsWhenSearchIndexIsUnavailable(): void
+    {
+        $this->dataObjectSearchService->method('byId')->willThrowException($this->createSearchFailedException());
+        $this->bulkOperationService->expects($this->never())->method('addUpdate');
+        $this->bulkOperationService->expects($this->never())->method('commit');
+        $this->logger->expects($this->once())->method('warning');
+
+        $this->createService()->updateSiblings(
+            $this->createDataObject(index: 2, parentSortBy: AbstractObject::OBJECT_CHILDREN_SORT_BY_INDEX),
+            ElementType::DATA_OBJECT->value
+        );
+    }
+
+    public function testUpdateSiblingsSkipsAndLogsForDocumentsWhenSearchIndexIsUnavailable(): void
+    {
+        $this->documentSearchService->method('byId')->willThrowException($this->createSearchFailedException());
+        $this->bulkOperationService->expects($this->never())->method('addUpdate');
+        $this->bulkOperationService->expects($this->never())->method('commit');
+        $this->logger->expects($this->once())->method('warning');
+
+        $document = $this->createMock(Document::class);
+        $document->method('getId')->willReturn(10);
+        $document->method('getIndex')->willReturn(2);
+
+        $this->createService()->updateSiblings($document, ElementType::DOCUMENT->value);
+    }
+
+    public function testResetChildrenIndexBySkipsAndLogsWhenSearchIndexIsUnavailable(): void
+    {
+        $this->dataObjectSearchService->method('byId')->willThrowException($this->createSearchFailedException());
+        $this->bulkOperationService->expects($this->never())->method('addUpdate');
+        $this->bulkOperationService->expects($this->never())->method('commit');
+        $this->logger->expects($this->once())->method('warning');
+
+        $parent = $this->createMock(AbstractObject::class);
+        $parent->method('getId')->willReturn(10);
+        $parent->method('hasChildren')->willReturn(true);
+        $parent->method('getChildrenSortBy')->willReturn(AbstractObject::OBJECT_CHILDREN_SORT_BY_INDEX);
+
+        $this->createService()->resetChildrenIndexBy($parent);
+    }
+
+    private function createSearchFailedException(): SearchFailedException
+    {
+        return new SearchFailedException(
+            new SearchInformation($this->createMock(AdapterSearchInterface::class), false, [], 0, []),
+            'Search failed: No alive nodes found in your cluster'
+        );
+    }
+
     private function createService(): IndexElementIndexService
     {
         $dbResolver = $this->createMock(DbResolverInterface::class);
@@ -158,8 +223,9 @@ final class IndexElementIndexServiceTest extends Unit
             $this->bulkOperationService,
             $dbResolver,
             $this->dataObjectSearchService,
-            $this->createMock(DocumentSearchServiceInterface::class),
-            $searchIndexConfigService
+            $this->documentSearchService,
+            $searchIndexConfigService,
+            $this->logger
         );
     }
 

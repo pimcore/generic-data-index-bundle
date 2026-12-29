@@ -1,3 +1,8 @@
+---
+title: Reindexing Guide
+description: Which changes require a reindex of the Generic Data Index, which are handled automatically, and which command to run for the rest.
+---
+
 # Reindexing Guide
 
 This guide describes which changes to a Pimcore installation require a reindex of the Generic Data Index, which of
@@ -30,6 +35,7 @@ only that field until the rebuild depends on `index_service.reindex_settings.map
 | Field added, removed or renamed in a class (admin UI or Studio) | Yes: mapping | Yes | None |
 | Field type changed to one with a different index type (e.g. input to numeric) | Yes: mapping. With the default `mapping_change_strategy: recreate`, the index is recreated empty if the old values don't fit and filled by the rebuild; with `copy`, it is copied instead (recreation only as a last resort) and the changed field is empty (or keeps its old value) until the rebuild | Yes | None |
 | Field type changed within the same index type (e.g. input to textarea) | No | Not needed | None |
+| Numeric, numeric range or quantity value: integer option toggled (`long` ↔ `double`) | Yes: mapping | Yes | None |
 | Allowed field collection or object brick types changed in a class field | Yes: mapping | Yes | None |
 | Table column config, structured table rows/columns, or advanced many-to-many columns changed | Yes: mapping | Yes | None |
 | Field moved into or out of localized fields or a block | Yes: mapping | Yes | None |
@@ -38,19 +44,20 @@ only that field until the rebuild depends on `index_service.reindex_settings.map
 | Field collection definition changed | Yes: mapping of every class using it | No | `deployment:reindex` |
 | Object brick fields changed | Yes: mapping of every class using it | No | `deployment:reindex` |
 | Object brick assigned to or removed from a class | Yes: mapping | Yes (Pimcore saves the class) | None |
-| Classification store group or key added, renamed, retyped or removed | Yes: mapping of every class with that store | No | `deployment:reindex` |
+| Classification store group or key added, renamed, retyped or removed, or the store's engine changed | Yes: mapping of every class with that store | No | `deployment:reindex` |
 | Valid languages added or removed in the system settings (admin UI or Studio) | Yes: every index, every element | Yes | None |
 | Only the language order changed in the system settings | Not needed, but a full reindex runs anyway | Yes | None (avoid on large installations) |
 | Valid languages changed in config files (usual in production) | Yes: classes with localized fields and the asset index | No | `deployment:reindex --all` |
 | Calculator code changed (`calculated_fields_index_mode: live`) | Yes: values | No | Raise `index_versions.classes.<id>`, then `deployment:reindex --classes` |
 | Calculator code changed (`query_store` mode) | Yes: values | No | Re-save the objects |
 | Data a calculated value depends on changed (another object, external service) | Yes: values | No | Re-save the object, or `update:index -c <id>` |
+| Calculated value element type changed (text, numeric, boolean, date) | Yes: mapping | Yes | None |
 | Predefined asset metadata definition added, changed or removed | Yes: asset mapping and values | No | `deployment:reindex --assets` |
 | Tag moved to another parent tag | Yes: `parentTags` values | No | `update:index` |
 | Tag with child tags deleted, or tag deleted that was assigned to documents | Yes: `tags` values of the affected elements | Partly (assets and data objects with the exact tag) | `update:index` |
 | Element copied | Yes: the copy's tags | No | Re-save the copy, or `update:index` |
 | Reverse object relation changed by saving the referenced object | Yes: values of the objects pointing to it | No | Re-save them, or `update:index -c <id>` |
-| Data written by SQL, DAO methods or raw imports | Yes: values | No | `update:index -c <id>` or `-a`; `update:index` for documents |
+| Data written by SQL, DAO methods or raw imports | Yes: values | No | `update:index -c <id>`, `-a` or `-d` |
 | Workflow place permissions changed | Yes: `hasWorkflowWithPermissions` values | No | `update:index` |
 | Custom `ExtractMappingEvent` subscriber added or changed | Yes: mapping | No | `deployment:reindex` (classes), `--assets` or `--documents` |
 | Custom `UpdateIndexDataEvent` subscriber or custom field definition adapter changed | Yes: values | No | Raise the matching `index_versions` entry, then `deployment:reindex --all` |
@@ -75,16 +82,24 @@ and the retries described below apply to `copy`.
 
 | Mechanism | What happens in the search engine | Data source | Search during the run |
 | --- | --- | --- | --- |
-| In-place mapping update | `PUT _mapping` on the live index. Adds new fields only: removed fields stay mapped, a type change is rejected and triggers an odd/even copy instead. Index settings are not applied. | Existing documents, unchanged | Unaffected |
+| In-place mapping update | `PUT _mapping` on the live index. Adds new fields only: removed fields stay mapped, a type change is rejected and triggers an odd/even copy instead. A class-definition index is the exception for the removal of a class field (anything under `standard_fields`): it takes the odd/even copy, the other indices are unchanged. Index settings are not applied. | Existing documents, unchanged | Unaffected |
 | Odd/even copy | The engine copies all documents into the other `-odd`/`-even` index, created with the current mapping and the current `index_settings` (`_reindex`), then the alias is switched and the old index deleted. With `copy`, fields whose old values don't fit the new type are left out of the copy and the other changed fields are kept, so the documents are never emptied; with `recreate`, the documents are copied as they are. [Index Management](../02_Configuration/03_Index_Management.md#why--odd-and--even-suffixes) and the `generic-data-index:reindex` command call this *native reindexing*. | Existing documents, copied | Unaffected: reads go to the old index until the switch |
-| Index recreation | The live index is deleted and created again empty with the new mapping. With `recreate`, runs whenever the odd/even copy fails on old values that don't fit; with `copy`, only as the last resort when the copy still fails after the retries. `update:index -r` always recreates. | None: the index is empty until the rebuild has filled it | Empty or incomplete until the rebuild has finished |
+| Index recreation | The other `-odd`/`-even` index is created empty with the new mapping, the alias is moved onto it, and the index it left is deleted. A mapping the engine refuses therefore leaves the live index and its documents untouched, and the recreation fails with the refusal. With `recreate`, runs whenever the odd/even copy fails on old values that don't fit; with `copy`, only as the last resort when the copy still fails after the retries. `update:index -r` always recreates. | None: the index is empty until the rebuild has filled it | Empty or incomplete until the rebuild has finished |
 | Rebuild from the database | The affected elements are added to the index queue; messenger workers load each one from the database and replace its document. | Database | Values update as the index queue is processed |
+
+The bundle creates indices with the engine defaults for `dynamic`, `coerce` and `ignore_malformed`, except for two
+nodes of a class-definition index, both declared with `dynamic: false` since 2026.4.0: the `standard_fields` root and
+the nested root of a classification store field. A class field, group, language or key that is not declared stays in
+`_source` and is not indexed. During an odd/even copy this means:
 
 With `copy`, the bundle compares the live mapping with the new mapping before the copy and sorts every changed field:
 
-- **Kept** if the old values still fit: any scalar type to text or keyword, numeric widening (integer to long or
-  double, long to double, float to double), and object to nested or back. The field keeps its old value, for example
-  a number as text, until the rebuild from the database.
+- **Kept** if the old values still fit: any scalar type to text or keyword, numeric widening (integer to long or double,
+  long to double, float to double or long), and object to nested or back. Float mostly occurs in indices built before
+  2026.2.8, which mapped every numeric field as float; an integer field holds whole numbers there. Fractional values of
+  other float fields (quantity value ranges, custom fields) are truncated in a long field by the engine, in the copy as
+  in any later indexing; the stored documents keep the exact values. The field keeps its old value, for example a number
+  as text, until the rebuild from the database.
 - **Stripped** in all other cases: the field is removed from every document in the copy and stays empty until the
   rebuild. This includes numeric to date, because the engine would read the number as epoch milliseconds, and double
   to long, which would truncate the decimals. Date, datetime and time fields differ only in their date format, so a
@@ -103,7 +118,7 @@ retries the copy, up to 3 attempts. Only if the copy still fails after that is t
 a full copy of the index, and the engine names one failing field per document of the first failing batch, so a large
 index can spend several copy durations before the alias switches. Run type changes on large classes in a quiet period
 with enough workers; the live index serves reads throughout. The failure messages this relies on were verified on
-OpenSearch 2 and Elasticsearch 8.5; on an engine that words them differently, the copy falls back to the recreation
+OpenSearch 2 and Elasticsearch 8.12; on an engine that words them differently, the copy falls back to the recreation
 after the first attempt, as before.
 
 The bundle creates indices with the engine defaults for `dynamic`, `coerce` and `ignore_malformed`. During an odd/even
@@ -115,8 +130,12 @@ copy this means:
 - Text copied into a number, date or boolean field doesn't fit: with `copy`, a class or custom field is stripped;
   with `recreate`, the copy fails and the index is recreated.
 - Fields that are no longer in the mapping are re-mapped dynamically and stay in the mapping until the index is
-  recreated with `update:index -r`. If their values don't fit the re-mapped type (for example "2026-01-01" in one
-  document and "abc" in the next), all removed class and custom fields are left out of the copy.
+  recreated with `update:index -r` — except under the `standard_fields` root of a class-definition index and below a
+  classification store's nested root, where `dynamic: false` keeps them out of the mapping and out of the index
+  altogether. A class field removed from the definition is therefore gone from the mapping after the copy its removal
+  triggered, rather than being re-created from the copied documents. If the values of a field that is re-mapped
+  don't fit the re-mapped type (for example "2026-01-01" in one document and "abc" in the next), all removed class
+  and custom fields are left out of the copy.
 
 Whenever fields were stripped, or the index had to be created empty, the bundle adds all elements of that index to the
 index queue, even if the trigger doesn't rebuild otherwise. After a copy that stripped fields, search keeps working during this and
@@ -181,10 +200,10 @@ flowchart TB
 
 | Trigger | In-place | Odd/even copy | Index recreation | Rebuild from the database | Applies new `index_settings`? |
 | --- | --- | --- | --- | --- | --- |
-| Class save (admin UI, Studio, `classes-rebuild`) | — | If the mapping checksum changed or the index is missing | Last resort | That class | Only if reindexed |
-| `deployment:reindex` without options | — | Classes with a changed or missing checksum, or a missing index | Last resort | Those classes | Only for those classes |
+| Class save (admin UI, Studio, `classes-rebuild`) | If the mapping checksum changed and no class field was removed | If the mapping checksum changed and a class field was removed, or the index is missing | Last resort | That class | Only if reindexed |
+| `deployment:reindex` without options | Classes with a changed or missing checksum, unless a class field was removed or settings changed | Classes with a removed class field or changed settings, or a missing index | Last resort | Those classes | Only for those classes |
 | `deployment:reindex --all` (or an index option) | — | Indices with a changed mapping or changed settings | Last resort | Indices with a changed mapping or data version | Yes |
-| `update:index` (`-c`, `-a`) | Always | If `PUT _mapping` is rejected | Last resort | Everything in scope | No |
+| `update:index` (`-c`, `-a`) | Always, except a class index that lost a class field | If `PUT _mapping` is rejected, or a class index lost a class field | Last resort | Everything in scope | No |
 | `update:index -r` | — | — | Always | Everything in scope | Yes |
 | `generic-data-index:reindex` | — | Every class, asset and document index, forced | Last resort (`copy`) | Only for indices with stripped fields or a recreated index | Yes; search keeps working, writes during the copy are lost (see [Other Index Changes](../02_Configuration/03_Index_Management.md#other-index-changes)) |
 
@@ -223,6 +242,8 @@ Changes that alter the mapping (automatic reindex on save):
   A new field's default value needs no rebuild: Pimcore applies defaults only when an object is created, so existing
   objects stay empty.
 - Changing a field's data type to one with a different index type (see the table below).
+- Toggling the **integer** option on numeric, numeric range or quantity value fields (`long` ↔ `double`; slider is always `double`).
+- Changing a calculated value's **element type** (text, numeric, boolean or date).
 - Changing the **allowed types** of a field collections or object bricks field.
 - Changing a table's **column config** (when activated), or a structured table's rows and columns.
 - Changing the **metadata columns** of an advanced many-to-many relation.
@@ -234,16 +255,16 @@ between data types that share an index type. The class icon is updated in the in
 
 | Index type | Data types that share it (switching between them needs no reindex) |
 | --- | --- |
-| Text + keyword | input, textarea, wysiwyg, select, multiselect, country, countrymultiselect, language, languagemultiselect, password, user, firstname, lastname, email, gender, calculatedValue |
-| Numeric (`float`) | numeric, slider. In 2026.x these fields are mapped as `double`, or `long` with the integer option, so toggling the integer option changes the mapping there. |
+| Text + keyword | input, textarea, wysiwyg, select, multiselect, country, countrymultiselect, language, languagemultiselect, user, firstname, lastname, email, gender |
+| Numeric (`double`, or `long` with the integer option) | numeric, slider |
 | Boolean | checkbox, booleanSelect |
 | Relation | manyToOneRelation, manyToManyRelation, manyToManyObjectRelation, reverseObjectRelation |
 | Advanced relation | advancedManyToManyRelation, advancedManyToManyObjectRelation |
 | Geo point | geopoint, geopolygon, geopolyline |
-| Own type each | date, datetime, dateRange, time, quantityValue, inputQuantityValue, quantityValueRange, numericRange, rgbaColor, geobounds, urlSlug, link, consent, image, hotspotimage, imageGallery, externalImage, video, table, structuredTable, block, localizedfields, fieldcollections, objectbricks, classificationstore |
+| Own type each | date, datetime, dateRange, time, quantityValue, inputQuantityValue, quantityValueRange, numericRange, rgbaColor, geobounds, urlSlug, link, consent, image, hotspotimage, imageGallery, externalImage, video, table, structuredTable, block, localizedfields, fieldcollections, objectbricks, classificationstore, calculatedValue (typed by its element type) |
 
-Data types not in this table (for example encrypted fields) are not indexed; adding or removing them doesn't change
-the mapping.
+Data types not in this table (for example encrypted fields and password fields) are not indexed; adding or removing
+them doesn't change the mapping.
 
 ### Deployments
 
@@ -298,18 +319,18 @@ The following applies to the `copy` strategy:
 
 How long the changed fields stay empty is the time the messenger workers need to process all objects of the class,
 not the time of the copy. It grows with the number of objects and shrinks with the number of workers (see
-[Index Queue Options](../02_Configuration/03_Index_Management.md#index-queue-options)). The rebuild is queued
+[Queue Options](../02_Configuration/03_Index_Management.md#queue-options)). The rebuild is queued
 automatically; run enough workers and check `generic-data-index:status` to see when the index queue has drained.
 Fields that are only found during the copy, for example values that fit the old mapping but not the new one, are
 stripped as well and named in the log; `--dry-run` cannot list them in advance.
 
 The copy itself costs about as much as the odd/even copy did before this change, and the messenger worker that
 handles the class mapping message is blocked for its duration. Measured on a development machine (OpenSearch 2 with
-a 1 GB heap, documents of 63 fields and about 6 KB): copying 100,000 documents took about 2 minutes and 300,000
-about 6 minutes, roughly 1.2 ms per document, whether 1 field was stripped or none. Stripping is not what costs; the
-copy time follows the amount of data written to the new index, so a copy that strips most of each document is faster
-(60 of 63 fields stripped: 15 s and 30 s). A retry repeats the full copy. The rebuild afterwards runs at the usual
-indexing rate of the workers (about 300 documents per second per worker on that machine).
+a 1 GB heap, documents of 63 fields and about 6 KB): copying 100,000 documents took about 2.5 minutes, roughly 1.5 ms
+per document, whether 1 field was stripped or none. Stripping is not what costs; the copy time follows the amount of
+data written to the new index, so a copy that strips most of each document is faster (60 of 63 fields stripped:
+15 s). A retry repeats the full copy. The rebuild afterwards runs at the usual indexing rate of the workers (about
+350 documents per second with five workers on that machine).
 
 The rebuild refills a field only for objects whose database value fits the new type. Pimcore keeps values that don't
 fit, for example a time truncated from a datetime or relation metadata text in a column that is now numeric, and
@@ -376,13 +397,14 @@ checksum and therefore finds the classes affected indirectly.
 | Field collection | Any field change (add, remove, rename, type, nested table or block config) | Manual | Every class with a field collections field allowing it |
 | Object brick | Field change (add, remove, rename, type, localized fields inside the brick) | Manual | Every class with an object bricks field allowing it |
 | Object brick | Brick added to or removed from a class's allowed types, or brick deleted | Automatic (Pimcore saves the class) | The classes whose assignment changed |
-| Classification store | Group added, renamed or removed; key added, renamed, removed or type changed; key moved between groups | Manual | Every class with a classification store field using that store |
+| Classification store | Group added, renamed or removed; key added, renamed, removed or type changed; key moved between groups; a key's localization flag or index-exclusion flag changed; the store's engine changed | Manual | Every class with a classification store field using that store |
 
 Why these changes are not detected: a field collection save only fires `FieldcollectionDefinitionEvents` and
 updates the database tables of the classes using it; an object brick save saves a class only when its class
 assignment changes; classification store groups, keys and stores fire their own
 `DataObjectClassificationStoreEvents`, and key–group relations fire no event at all. The bundle listens to none of
-them. This applies to the admin UI, Studio and `classes-rebuild` alike.
+them — including the key save that carries the localization and index-exclusion flags, both of which change the
+mapping. This applies to the admin UI, Studio and `classes-rebuild` alike.
 
 Until `deployment:reindex` has run, the class indices keep the old mapping, so new or retyped fields in these
 definitions are not searchable or filterable as intended.
@@ -391,8 +413,8 @@ definitions are not searchable or filterable as intended.
 
 Adding or removing a valid language always requires a reindex of every class with localized fields and of the asset
 index; the document and folder indices don't depend on the language list. Localized fields are mapped once per
-valid language (`standard_fields.<field>.<language>`), including localized fields inside object bricks, and predefined
-asset metadata is mapped per language as well.
+valid language (`<field>.<lang>`), including localized fields inside object bricks, field collections and blocks,
+and predefined asset metadata is mapped per language as well.
 
 - **Changed in the system settings (admin UI or Studio):** automatic. The bundle compares the old and new language
   lists and, if they differ, runs a forced odd/even copy of every class, asset and document index, then adds every
@@ -411,9 +433,13 @@ asset metadata is mapped per language as well.
 
 :::info
 
-A class whose only language-dependent data is a **localized classification store** keeps its checksum, because the
-store's localized values are mapped dynamically. `deployment:reindex` therefore skips it. Raise its entry in
-`index_versions.classes` before the deployment, or run `update:index -c <id>`.
+A class whose only language-dependent data is a **classification store with at least one localized key** is detected
+too: since 2026.4.0 the store declares one node per valid language for such a key, so the class mapping and its
+checksum change with the language list. Before that release those values were mapped dynamically, the checksum stayed
+the same and `deployment:reindex` skipped the class, so it had to be raised in `index_versions.classes` or reindexed
+with `update:index -c <id>`. A store whose keys are all non-localized declares no language node at all, so its
+checksum does not change with the language list and `deployment:reindex` skips it — its mapping genuinely does not
+change.
 
 :::
 
@@ -431,9 +457,8 @@ without saving that object leaves a stale value in the index. What to do depends
 | Calculator reads related objects, prices, stock or an external service, and that data changed | Stale until that object is rebuilt: re-save it, or `update:index -c <id>` | Stale until that object is saved: re-save it |
 | Switching `live` ↔ `query_store` | No mapping change and no automatic reindex; values converge as objects are saved or rebuilt. Run `update:index -c <id>` to apply the switch now | Same |
 
-Calculated values are mapped as text and keyword, so changing a calculated field's element type doesn't change
-the mapping. In 2026.x (since 2026.2.9) calculated values are mapped by their element type (boolean, numeric,
-date, text), so an element type change is a mapping change and reindexes on class save.
+Calculated values are mapped by their element type (boolean, numeric, date or text; since 2026.2.9), so changing
+the element type is a mapping change and reindexes on class save.
 
 Calculated fields inside field collections, object bricks and blocks always behave as `live`, even in
 `query_store` mode. Inside localized fields the calculator runs once per valid language.
@@ -469,7 +494,7 @@ and from data the bundle derives from other elements.
 
 | Change | Why the index goes stale | Command |
 | --- | --- | --- |
-| SQL `UPDATE`/`INSERT` on object, asset or document tables, DAO methods such as `saveIndex()`, importers writing tables directly | No element event fires | `update:index -c <id>` or `-a`; `update:index` for documents |
+| SQL `UPDATE`/`INSERT` on object, asset or document tables, DAO methods such as `saveIndex()`, importers writing tables directly | No element event fires | `update:index -c <id>`, `-a` or `-d` |
 | Database restored from a dump into an existing installation | The index reflects the old state | `update:index -r` |
 | Object B saved, changing what object A shows in a `reverseObjectRelation` field | Only the saved object and, for classes with inheritance, its same-class descendants are queued | Re-save A, or `update:index -c <id>` |
 | Workflow place permissions changed | Each element stores `hasWorkflowWithPermissions` | `update:index` |
@@ -561,7 +586,7 @@ Details and the `index_versions` configuration:
 ### `generic-data-index:update:index`
 
 ```bash
-bin/console generic-data-index:update:index [-c|--class-definition-id[=ID]] [-a|--update-asset-index] [-r|--recreate_index] [--update-global-aliases-only]
+bin/console generic-data-index:update:index [-c|--class-definition-id[=ID]] [-a|--update-asset-index] [-d|--update-document-index] [-r|--recreate_index] [--update-global-aliases-only]
 ```
 
 Updates the mapping of the selected indices in place and adds every element in scope to the index queue.
@@ -570,12 +595,12 @@ Updates the mapping of the selected indices in place and adds every element in s
 | --- | --- |
 | `-c`, `--class-definition-id` | Only that class index and its objects. The value is the class definition ID, not the name. |
 | `-a`, `--update-asset-index` | Only the asset index and all assets |
-| `-r`, `--recreate_index` | Deletes each index in scope first and creates it again empty; combine with `-c` or `-a` to limit the scope |
+| `-d`, `--update-document-index` | Only the document index and all documents |
+| `-r`, `--recreate_index` | Deletes each index in scope first and creates it again empty; combine with `-c`, `-a` or `-d` to limit the scope |
 | `--update-global-aliases-only` | Only rebuilds the global data object and element search aliases, then exits |
 
-Without `-c` or `-a` the command updates everything, in this order: data object folders, every class, assets,
-documents. The document and folder indices are only updated in this run; 2026.x adds `-d`,
-`--update-document-index` for the document index. Without `-r`, search keeps working and
+Without `-c`, `-a` or `-d` the command updates everything, in this order: data object folders, every class, assets,
+documents. The folder index is only updated in this run. Without `-r`, search keeps working and
 values refresh as the index queue is processed; with `-r`, the indices in scope are empty until the queue has been
 processed, so use it only for a broken index or to remove fields that are no longer used.
 
@@ -602,9 +627,8 @@ while an index is not complete, and `--wait` blocks until it is; both exit with 
 index that exists as both `-even` and `-odd` without a running copy is reported as a leftover of an interrupted
 odd/even copy; the status checks the search engine's tasks API for a running copy, which on a large index takes hours
 (see [Monitoring a Running Copy](../02_Configuration/07_Operations_Guide.md#monitoring-a-running-copy)). Leftover
-indices are not used by the bundle and can be deleted in the search engine (see
-[Housekeeping](../02_Configuration/07_Operations_Guide.md#housekeeping)); 2026.x provides
-`generic-data-index:cleanup:unused-indices` for this.
+indices are not used by the bundle; remove them with `generic-data-index:cleanup:unused-indices` (run `--dry-run`
+first).
 
 ### Snapshots
 
@@ -621,6 +645,7 @@ The import doesn't add anything to the index queue. See [Index Snapshots](../02_
 | Element copied | The copy's tags are missing from the index until it is saved again | Re-save the copy, or `update:index` |
 | Reverse object relations | Saving the referenced object doesn't update objects that point to it | Re-save them, or `update:index -c <id>` |
 | Deletes during an odd/even copy | Deleted elements stay in the index | Reindex in a quiet period; `update:index -r` removes them |
+| `generic-data-index:reindex` with values that don't fit the mapping | The index is recreated empty and nothing refills it | `update:index -c <id>`, `-a` or `-d` |
 | Languages changed in config files, class with only a localized classification store | Not detected by `deployment:reindex` | `index_versions.classes.<id>` or `update:index -c <id>` |
 | Removed fields and removed languages | Stay in the mapping after an odd/even copy or an in-place update | `update:index -r` |
 | Stripped fields after a type change | Empty (and kept fields hold the old value) until the rebuild has run | Run the messenger workers; see [Field Type Changes](#field-type-changes) |
@@ -641,4 +666,4 @@ The import doesn't add anything to the index queue. See [Index Snapshots](../02_
 | Index queue | The database table of elements waiting to be indexed, processed by the messenger workers. |
 | Rebuild from the database | Elements are added to the index queue, loaded from the database and their documents replaced. |
 | Odd/even copy | The engine copies all documents of an index into the other `-odd`/`-even` index with the current mapping and settings, then switches the alias; no database read, nothing is emptied. Fields whose old values don't fit a changed type are left out of the copy. Called *native reindexing* in Index Management and by the `generic-data-index:reindex` command. |
-| Index recreation | The live index is deleted and created again empty; search is incomplete until the rebuild has finished. The last resort when the odd/even copy still fails after the retries, and what `update:index -r` does. |
+| Index recreation | The other `-odd`/`-even` index is created empty with the new mapping and the alias is moved onto it, so a refused mapping leaves the live index standing; search is incomplete until the rebuild has finished. The last resort when the odd/even copy still fails after the retries, and what `update:index -r` does. |

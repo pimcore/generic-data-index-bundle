@@ -19,6 +19,7 @@ use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\FieldCategory;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\IndexName;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\IndexQueueOperation;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\Search\DataObject\DataObjectSearchInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\HitData;
 use Pimcore\Bundle\GenericDataIndexBundle\Repository\IndexQueueRepository;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\Search\SearchService\DataObject\DataObjectSearchServiceInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\Search\SearchService\SearchProviderInterface;
@@ -95,11 +96,12 @@ class IndexQueueTest extends Unit
 
         $indexQueueRepository->enqueueBySelectQuery(
             $indexQueueRepository->generateSelectQuery('assets', [
-                ElementType::ASSET->value,
-                IndexName::ASSET->value,
-                IndexQueueOperation::UPDATE->value,
-                '1234',
-                '0',
+                'elementId' => 'id',
+                'elementType' => "'" . ElementType::ASSET->value . "'",
+                'elementIndexName' => "'" . IndexName::ASSET->value . "'",
+                'operation' => "'" . IndexQueueOperation::UPDATE->value . "'",
+                'operationTime' => "'1234'",
+                'dispatched' => '0',
             ])
         );
         $this->assertEquals(
@@ -219,6 +221,40 @@ class IndexQueueTest extends Unit
     }
 
     /**
+     * Deleting an element enqueues an UPDATE of its dependents, which are looked up in the index. A dependent deleted
+     * just before is still indexed while its DELETE is queued, so that UPDATE must not replace the DELETE.
+     *
+     * @throws Exception
+     */
+    public function testDeletingADependencyKeepsTheQueuedDeleteOfADeletedDependent(): void
+    {
+        $asset = TestHelper::createImageAsset();
+        $object = TestHelper::createEmptyObject();
+        $object->setImage($asset);
+        $object->save();
+        $this->tester->consume();
+        $this->tester->flushIndex();
+
+        $assetIndex = $this->searchIndexConfigService->getIndexName(self::ASSET_INDEX_NAME);
+        $objectIndex = $this->searchIndexConfigService->getIndexName($object->getClassName(), true);
+
+        $this->checkAndDeleteElement($object, $objectIndex);
+        $this->checkAndDeleteElement($asset, $assetIndex);
+
+        $this->assertSame(
+            IndexQueueOperation::DELETE->value,
+            Db::get()->fetchOne(
+                'SELECT operation FROM generic_data_index_queue WHERE elementId = ? AND elementType = ?',
+                [$object->getId(), ElementType::DATA_OBJECT->value]
+            )
+        );
+        $this->tester->consume();
+        $this->tester->flushIndex();
+
+        $this->tester->checkDeletedIndexEntry($object->getId(), $objectIndex);
+    }
+
+    /**
      * PEES-1991: a new relation to an asset reindexes the asset (its isReferenced flag), but must not enqueue the
      * elements that already depend on it. Before the fix every new relation enqueued all existing dependents.
      *
@@ -292,13 +328,13 @@ class IndexQueueTest extends Unit
             $repo->generateSelectQuery(
                 'objects',
                 [
-                    $elementType,
-                    $shortIndexName,
-                    IndexQueueOperation::DELETE->value,
-                    (string)(time() * 1000 + 1),
-                    '0',
+                    'elementId'        => 'id',
+                    'elementType'      => "'" . $elementType . "'",
+                    'elementIndexName' => "'" . $shortIndexName . "'",
+                    'operation'        => "'" . IndexQueueOperation::DELETE->value . "'",
+                    'operationTime'    => "'" . (string)(time() * 1000 + 1) . "'",
+                    'dispatched'       => '0',
                 ],
-                'id',
                 ['id' => $elementId],
                 ['id']
             )
@@ -311,6 +347,42 @@ class IndexQueueTest extends Unit
                 [$elementId, $elementType]
             ),
             'elementIndexName must be overwritten when an existing queue entry is updated via the INSERT IGNORE + UPDATE fallback path'
+        );
+    }
+
+    public function testEnqueueByItemListKeepsQueuedDelete(): void
+    {
+        /** @var IndexQueueRepository $repo */
+        $repo = $this->tester->grabService(IndexQueueRepository::class);
+
+        $object = TestHelper::createEmptyObject();
+        $hit = new HitData((string) $object->getId(), ElementType::DATA_OBJECT->value, $object->getClassName());
+        $db = Db::get();
+        $db->executeStatement(
+            'UPDATE generic_data_index_queue SET operation = ?, operationTime = 1, dispatched = 0 ' .
+            'WHERE elementId = ? AND elementType = ?',
+            [IndexQueueOperation::DELETE->value, $object->getId(), ElementType::DATA_OBJECT->value]
+        );
+        $select = 'SELECT operation, operationTime FROM generic_data_index_queue WHERE elementId = ? AND elementType = ?';
+        $params = [$object->getId(), ElementType::DATA_OBJECT->value];
+        // the driver returns ints or numeric strings depending on PHP/PDO version
+        $fetch = static function () use ($db, $select, $params): array {
+            $row = $db->fetchAssociative($select, $params);
+            $row['operationTime'] = (int) $row['operationTime'];
+
+            return $row;
+        };
+
+        $repo->enqueueByItemList([$hit], IndexQueueOperation::UPDATE, 5, true);
+        $this->assertSame(
+            ['operation' => IndexQueueOperation::DELETE->value, 'operationTime' => 1],
+            $fetch()
+        );
+
+        $repo->enqueueByItemList([$hit], IndexQueueOperation::UPDATE, 5);
+        $this->assertSame(
+            ['operation' => IndexQueueOperation::UPDATE->value, 'operationTime' => 5],
+            $fetch()
         );
     }
 

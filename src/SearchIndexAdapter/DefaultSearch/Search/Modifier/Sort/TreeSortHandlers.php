@@ -94,12 +94,16 @@ final class TreeSortHandlers
             return;
         }
 
+        $search = $pageNumberSort->getSearch();
+        if ($this->isFrontPageWithinItemsLimit($search->getPage(), $search->getPageSize())) {
+            return;
+        }
+
         $totalItems = $this->searchIndexService->getCount($contextSearch, $pageNumberSort->getIndexName());
         if ($totalItems === 0 || $totalItems <= $this->itemsLimit) {
             return;
         }
 
-        $search = $pageNumberSort->getSearch();
         $pageSize = $search->getPageSize();
         $lastPage = (int)ceil($totalItems / $pageSize);
         $currentPage = $search->getPage();
@@ -112,10 +116,15 @@ final class TreeSortHandlers
 
         $invertedSortList = $this->getInvertedSortList($sortListItems);
         if (!empty($invertedSortList)) {
+            $isLastPage = $currentPage === $lastPage;
+
             $contextSearch
                 ->setReverseItemOrder(true)
-                ->setFrom($pageSize * ($lastPage - $currentPage))
-                ->setSize($currentPage === $lastPage ? $totalItems - ($pageSize * ($lastPage - 1)) : $pageSize)
+                // Read from the end: the offset is the number of items that follow the requested
+                // page. Deriving it from the page count instead would shift the whole window
+                // towards the beginning by the number of items missing from the last page.
+                ->setFrom($isLastPage ? 0 : $totalItems - ($pageSize * $currentPage))
+                ->setSize($isLastPage ? $totalItems - ($pageSize * ($lastPage - 1)) : $pageSize)
                 ->setSortList(new FieldSortList($invertedSortList));
         }
     }
@@ -138,6 +147,12 @@ final class TreeSortHandlers
                     $indexSort->getDirection()->value
                 )
             );
+    }
+
+    private function isFrontPageWithinItemsLimit(int $page, int $pageSize): bool
+    {
+        // 2 * page * pageSize <= itemsLimit: either total <= itemsLimit or page < lastPage / 2, so nothing to do
+        return $page > 0 && $pageSize > 0 && 2 * $page * $pageSize <= $this->itemsLimit;
     }
 
     private function getInvertedSortList(array $sortListItems): array

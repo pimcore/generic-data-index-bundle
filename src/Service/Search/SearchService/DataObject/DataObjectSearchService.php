@@ -69,10 +69,11 @@ final readonly class DataObjectSearchService implements DataObjectSearchServiceI
 
         try {
             return new DataObjectSearchResult(
-                items: $this->searchHelper->hydrateSearchResultHits(
+                items: $this->searchHelper->hydrateDataObjectSearchResultHits(
                     $searchResult,
                     $childrenCounts,
-                    $dataObjectSearch->getUser()
+                    $dataObjectSearch,
+                    $permissionType
                 ),
                 pagination: $this->paginationInfoService->getPaginationInfoFromSearchResult(
                     searchResult: $searchResult,
@@ -80,6 +81,7 @@ final readonly class DataObjectSearchService implements DataObjectSearchServiceI
                     pageSize: $dataObjectSearch->getPageSize()
                 ),
                 aggregations: $searchResult->getAggregations(),
+                maxScore: $searchResult->getMaxScore(),
             );
         } catch (Exception $e) {
             throw new DataObjectSearchException($e->getMessage());

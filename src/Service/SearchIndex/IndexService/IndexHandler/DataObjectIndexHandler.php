@@ -13,7 +13,9 @@ declare(strict_types=1);
 
 namespace Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexService\IndexHandler;
 
+use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\DefaultSearch\AttributeType;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\FieldCategory;
+use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\FieldCategory\SystemField;
 use Pimcore\Bundle\GenericDataIndexBundle\Event\DataObject\ExtractFolderMappingEvent;
 use Pimcore\Bundle\GenericDataIndexBundle\Event\DataObject\ExtractMappingEvent;
 use Pimcore\Bundle\GenericDataIndexBundle\SearchIndexAdapter\IndexMappingServiceInterface;
@@ -22,8 +24,10 @@ use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\GlobalIndexAliasSe
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexService\ElementTypeAdapter\DataObjectTypeAdapter;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\IndexService\IndexLockInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Mapping\IndexCopyServiceInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\Mapping\TotalFieldsLimitGuardInterface;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\SearchIndexConfigService;
 use Pimcore\Bundle\GenericDataIndexBundle\Service\SearchIndex\SearchIndexConfigServiceInterface;
+use Pimcore\Bundle\GenericDataIndexBundle\Service\Workflow\WorkflowPlaceServiceInterface;
 use Pimcore\Model\DataObject\ClassDefinition;
 use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 
@@ -39,8 +43,10 @@ final class DataObjectIndexHandler extends AbstractIndexHandler
         IndexMappingServiceInterface $indexMappingService,
         private readonly DataObjectTypeAdapter $dataObjectTypeAdapter,
         private readonly GlobalIndexAliasServiceInterface $globalIndexAliasService,
+        private readonly WorkflowPlaceServiceInterface $workflowPlaceService,
         IndexCopyServiceInterface $indexCopyService,
         ?IndexLockInterface $indexLock = null,
+        ?TotalFieldsLimitGuardInterface $totalFieldsLimitGuard = null,
     ) {
         parent::__construct(
             $searchIndexService,
@@ -48,7 +54,8 @@ final class DataObjectIndexHandler extends AbstractIndexHandler
             $eventDispatcher,
             $indexMappingService,
             $indexCopyService,
-            $indexLock
+            $indexLock,
+            $totalFieldsLimitGuard
         );
     }
 
@@ -75,8 +82,11 @@ final class DataObjectIndexHandler extends AbstractIndexHandler
     {
         $mappingProperties = [
             FieldCategory::SYSTEM_FIELDS->value => [
-                'properties' => $this->searchIndexConfigService
-                    ->getSystemFieldsSettings(SearchIndexConfigService::SYSTEM_FIELD_DATA_OBJECT),
+                'properties' => [
+                    SystemField::WORKFLOW_PLACES->value => $this->workflowPlaceService->getMapping(),
+                    ...$this->searchIndexConfigService
+                        ->getSystemFieldsSettings(SearchIndexConfigService::SYSTEM_FIELD_DATA_OBJECT),
+                ],
             ],
             FieldCategory::STANDARD_FIELDS->value => $this->getStandardFieldsMapping($classDefinition),
             FieldCategory::CUSTOM_FIELDS->value => [],
@@ -91,15 +101,27 @@ final class DataObjectIndexHandler extends AbstractIndexHandler
         return $mappingProperties;
     }
 
+    /**
+     * The class definition's own fields, declared with "dynamic: false": a field removed from the
+     * definition is still held by the copied documents, and the engine would map it again from
+     * them - so the field would survive the very copy its removal triggered, keep matching
+     * searches, and read as a removal on every later mapping change. Undeclared values stay in
+     * _source, which is where the inherited field origins are read from.
+     */
     private function getStandardFieldsMapping(?ClassDefinition $classDefinition): array
     {
         if ($classDefinition === null) {
             return [];
         }
 
-        return $this->indexMappingService->getMappingForFieldDefinitions(
-            $classDefinition->getFieldDefinitions()
-        );
+        return [
+            // A class without a mappable field has no "properties" left to infer the type from.
+            'type' => AttributeType::OBJECT->value,
+            'dynamic' => false,
+            ...$this->indexMappingService->getMappingForFieldDefinitions(
+                $classDefinition->getFieldDefinitions()
+            ),
+        ];
     }
 
     private function fireEventAndGetCustomFieldsMapping(?ClassDefinition $classDefinition, array $customFields): array

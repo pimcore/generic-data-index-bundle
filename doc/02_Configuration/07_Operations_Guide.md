@@ -1,15 +1,17 @@
+---
+title: Operations Guide
+description: Run the Generic Data Index with large indices - where index copies run, capacity planning, worker setup, deployments, monitoring and recovery.
+---
+
 # Operations Guide
 
-This guide is for operators and developers who run the Generic Data Index 2.5 with large indices and handle
+This guide is for operators and developers who run the Generic Data Index with large indices and handle
 deployments, class changes, upgrades and day-to-day index management. Which change needs which reindex is described
 in the [Reindexing Guide](../03_Reindexing/README.md); the commands and configuration options are described in
 [Index Management](./03_Index_Management.md).
 
 Commands are written as in the Reindexing Guide: without their `generic-data-index:` prefix (`update:index`,
-`deployment:reindex`), except `generic-data-index:reindex`. Some of them need a recent 2.5 release: the index options
-of `deployment:reindex` (`--all`, `--classes`, `--dry-run`, …) exist since 2.5.14, `snapshot:export` and
-`snapshot:import` since 2.5.13, and `generic-data-index:status` since 2.5.9 (see the
-[upgrade notes](../01_Installation/02_Upgrade.md)).
+`deployment:reindex`), except `generic-data-index:reindex`.
 
 ## When This Guide Applies
 
@@ -22,9 +24,9 @@ Two operations grow with the number of documents in an index:
   write its document.
 
 With a few thousand documents both finish in seconds. With millions of documents they take hours, and the defaults of
-the bundle (a budget of one hour per copy, one messenger worker) no longer fit. Apply this guide when an index holds
-about one million documents or more, or when the estimate under [Capacity Planning](#capacity-planning) gives more
-than a few minutes. `bin/console generic-data-index:status` lists every index with its document count and size.
+the bundle (a budget of one hour per copy attempt, one messenger worker) no longer fit. Apply this guide when an index
+holds about one million documents or more, or when the estimate under [Capacity Planning](#capacity-planning) gives
+more than a few minutes. `bin/console generic-data-index:status` lists every index with its document count and size.
 
 ## What Runs Where
 
@@ -40,8 +42,8 @@ depends on the trigger:
 | Valid languages changed in the system settings | One messenger worker: one message copies every class, asset and document index, one after the other | Every element |
 | `deployment:reindex`, with or without options | The console process | See [Which Trigger Does What](../03_Reindexing/README.md#which-trigger-does-what) |
 | `update:index` | The console process, only if the in-place mapping update is rejected | Everything in scope |
-| `update:index -r` | No copy: the indices in scope are deleted and created empty | Everything in scope |
-| `generic-data-index:reindex` | The console process, every class, asset and document index | None (see [Commands](../03_Reindexing/README.md#commands)) |
+| `update:index -r` | No copy: the indices in scope are rebuilt empty, under the other `-odd`/`-even` name, and the alias is moved once the new mapping is accepted | Everything in scope |
+| `generic-data-index:reindex` | The console process, every class, asset and document index | See [Commands](../03_Reindexing/README.md#commands) |
 | Class definition deleted | No copy: the index is deleted during the request. A running copy of that index is waited for first, so that it cannot bring the index back | None |
 
 A class save copies only if the class's mapping differs from the checksum stored after the last successful update or the class has no index (it is then created again).
@@ -62,28 +64,29 @@ them again (see [Messenger Workers](#messenger-workers)). A worker in the middle
 The duration of a copy follows the amount of data the engine writes into the new index. Estimate it as the number of
 documents times the time per document.
 
-As an example: on a development machine with Generic Data Index 2.5, OpenSearch 2, a 1 GB heap and documents of 63
-fields and about 6 KB, a copy took about 1.2 ms per document: about 106 seconds for 100,000 documents and about 370
-seconds for 300,000. At that rate, 3 million documents take about one hour and 10 million about 3.3 hours. Your
-cluster can be faster or slower: more CPU and heap speed it up, larger documents, replicas and concurrent load slow it
-down. Measure on a staging system with production-like data, for example by timing `deployment:reindex` after
-deploying a new field in a large class (with the workers stopped, see [Deployment Procedure](#deployment-procedure)),
-or by reading `running_time_in_nanos` of the task (see [Monitoring a Running Copy](#monitoring-a-running-copy)).
+As an example: on a development machine with OpenSearch 2, a 1 GB heap and documents of 63 fields and about 6 KB, a
+copy took about 1.5 ms per document, about 2.5 minutes for 100,000 documents. At that rate, 3 million documents take
+about 75 minutes and 10 million about 4 hours. Your cluster can be faster or slower:
+more CPU and heap speed it up, larger documents, replicas and concurrent load slow it down. Measure on a staging
+system with production-like data, for example by timing `deployment:reindex` after deploying a new field in a large
+class (with the workers stopped, see [Deployment Procedure](#deployment-procedure)), or by reading
+`running_time_in_nanos` of the task (see [Monitoring a Running Copy](#monitoring-a-running-copy)).
 The shard count of the index has the largest effect on the copy time (see
 [Shards, Replicas and Index Settings](#shards-replicas-and-index-settings)).
 
-Each copy of an index has to fit into the budget of `reindex_settings` (see [Copy Time Budget](#copy-time-budget)).
-How a field type change is copied is described in the [Reindexing Guide](../03_Reindexing/README.md).
-`generic-data-index:reindex` and a language change in the system settings copy every index one after the other, so
-their total time is the sum over all indices.
+Each copy attempt of an index has to fit into the budget of `reindex_settings` (see
+[Copy Time Budget](#copy-time-budget)). How a field type change is copied, and whether it can need more than one
+attempt, is described in the [Reindexing Guide](../03_Reindexing/README.md). `generic-data-index:reindex` and a
+language change in the system settings copy every index one after the other, so their total time is the sum over all
+indices.
 
 ### Rebuild Time
 
-Estimate the rebuild as the number of elements divided by the indexing rate of all workers together. On the
-development machine above, one worker indexed about 300 documents per second, so 10 million objects take about
-9 hours with one worker. More workers only help as long as the database and the engine keep up. The rate depends on
-the class (relations, calculated values in `live` mode, related elements) and on the database. While the rebuild
-runs, the index queue table holds one entry per element.
+Estimate the rebuild as the number of elements divided by the indexing rate of all workers together. On the development
+machine above, five workers indexed about 350 documents per second, so 10 million objects take about 8 hours; more
+workers only help as long as the database and the engine keep up. The rate depends on the class (relations, calculated
+values in `live` mode, related elements) and on the database. While the rebuild runs, the index queue table holds one
+entry per element.
 
 A class save with a mapping change and `deployment:reindex` with a mapping change queue the rebuild of all objects of
 the class, even if the change only added a field.
@@ -133,20 +136,20 @@ Replicas therefore multiply the write load of every copy.
 
 The bundle polls a copy task every `poll_interval` seconds, at most `max_polls` times, and aborts the copy when the
 budget is used up (see [Reindex Options](./03_Index_Management.md#reindex-options)). The defaults give one hour per
-copy. Set the budget from your estimate with a margin:
+copy attempt. Set the budget from your estimate with a margin:
 
 ```
 max_polls >= documents × seconds per document ÷ poll_interval × 2
 ```
 
-Example: 10 million documents at 1.2 ms each take 12,000 seconds; with `poll_interval: 5` that is 2,400 polls, doubled
-4,800 polls (about 6.7 hours):
+Example: 10 million documents at 1.5 ms each take 15,000 seconds; with `poll_interval: 5` that is 3,000 polls, doubled
+6,000 polls (about 8.3 hours):
 
 ```yaml
 pimcore_generic_data_index:
     index_service:
         reindex_settings:
-            max_polls: 4800
+            max_polls: 6000
             poll_interval: 5
 ```
 
@@ -157,13 +160,11 @@ messenger workers to match (see below).
 
 All messages of the bundle use one transport, `pimcore_generic_data_index_queue`: index queue batches, the dispatch
 message, related elements, and the class mapping and language messages that run copies
-(`config/pimcore/messenger.yaml`). The transport is the Doctrine transport of the default database connection
-(`doctrine://default?queue_name=pimcore_generic_data_index_queue`). A worker that handles a class mapping message is
-blocked for the whole copy.
+(`config/pimcore/messenger.yaml`). A worker that handles a class mapping message is blocked for the whole copy.
 
 - Run **at least two workers**, so the index queue keeps moving while one worker copies. Run more for the rebuild
   throughput, and set `queue_settings.worker_count` to the number of workers (see
-  [Index Queue Options](./03_Index_Management.md#index-queue-options)).
+  [Queue Options](./03_Index_Management.md#queue-options)).
 - One worker must also consume `scheduler_generic_data_index`. It moves index queue entries to the transport every
   10 seconds:
 
@@ -179,8 +180,7 @@ blocked for the whole copy.
   `redeliver_timeout` (see below), and the next copy of that index cancels the leftover task and starts over. Give
   workers a stop timeout that fits your copies, or stop them only when no copy runs.
 - A copy that takes longer than the database `wait_timeout` doesn't break the worker: the checksum is stored and the
-  message is acknowledged after the copy as usual. This was tested on the 2026.3 line; the code path is the same in
-  2.5.
+  message is acknowledged after the copy as usual.
 
 **Redelivery.** The Doctrine transport hands a message that is still being handled after `redeliver_timeout`
 (default 3600 seconds) to another worker. A class mapping message whose copy takes longer than an hour is then handled
@@ -188,33 +188,32 @@ by a second worker, which waits for the lock of the index (see the warning under
 [When a Copy Fails, Times Out or Is Cancelled](#when-a-copy-fails-times-out-or-is-cancelled)). Once the first worker
 has finished and stored the checksum of the class, the second one finds the mapping current and skips the copy, but
 it is blocked for the whole wait. A redelivered language message copies every index again, because the language
-update copies all of them regardless of their checksums. Size `redeliver_timeout` for the whole message, not a single
-copy: the language message copies every class, asset and document index one after the other and queues their
-elements before it is acknowledged. 2.5 runs on Symfony 6.4 or 7, and what you can do depends on the version:
+update copies all of them regardless of their checksums. Either raise `redeliver_timeout` above the longest message
+you expect, with a margin, or start the workers with `--keepalive`, which keeps the message marked as being handled;
+the keepalive interval must be smaller than `redeliver_timeout`. Size it for the whole message, not a single copy:
+the language message copies every class, asset and document index one after the other and queues their elements
+before it is acknowledged.
 
-- **Symfony 7.3 or newer:** start the workers with `--keepalive`, which keeps the message marked as being handled.
-  The keepalive interval must be smaller than `redeliver_timeout`. `--keepalive` needs the `pcntl` PHP extension; it
-  renews the message every 5 seconds by default and doesn't shorten the copy time budget.
-
-  ```bash
-  bin/console messenger:consume pimcore_generic_data_index_queue scheduler_generic_data_index --keepalive
-  ```
-
-- **Symfony 6.4, or 7 before 7.3:** the Doctrine transport has no keepalive. Raise `redeliver_timeout` above the
-  longest message you expect, with a margin, also on the dedicated transport below. This works on newer versions as
-  well.
-
-  ```yaml
-  framework:
-      messenger:
-          transports:
-              pimcore_generic_data_index_queue:
-                  options:
-                      redeliver_timeout: 28800
-  ```
+```yaml
+framework:
+    messenger:
+        transports:
+            pimcore_generic_data_index_queue:
+                options:
+                    redeliver_timeout: 28800
+```
 
 Options set in the application config are merged into the bundle's transport definition; its DSN and failure transport
 stay as they are.
+
+```bash
+bin/console messenger:consume pimcore_generic_data_index_queue scheduler_generic_data_index --keepalive
+```
+
+`--keepalive` needs the `pcntl` PHP extension; it renews the message every 5 seconds by default and doesn't shorten
+the copy time budget.
+
+Other transports configured through `PIMCORE_MESSENGER_TRANSPORT_DSN_PREFIX` have their own redelivery settings.
 
 **Retries.** The bundle sets no retry strategy, so Symfony's default applies: 3 retries after about 1, 2 and 4
 seconds, then the message goes to `pimcore_generic_data_index_failed`. A copy that ran out of its budget is the
@@ -232,7 +231,7 @@ framework:
     messenger:
         transports:
             pimcore_generic_data_index_mapping:
-                dsn: 'doctrine://default?queue_name=pimcore_generic_data_index_mapping'
+                dsn: '%pimcore.messenger.transport_dsn_prefix%pimcore_generic_data_index_mapping'
                 failure_transport: pimcore_generic_data_index_failed
                 options:
                     redeliver_timeout: 28800
@@ -241,8 +240,8 @@ framework:
             Pimcore\Bundle\GenericDataIndexBundle\Message\UpdateLanguageSettingsMessage: pimcore_generic_data_index_mapping
 ```
 
-A route in the application config replaces the bundle's route for that message; the other messages stay on
-`pimcore_generic_data_index_queue`.
+The bundle's configuration is loaded before the application's, so a route in the application config replaces the
+bundle's route for that message; the other messages stay on `pimcore_generic_data_index_queue`.
 
 ```bash
 bin/console messenger:consume pimcore_generic_data_index_mapping
@@ -258,9 +257,8 @@ and then copies again), but every class is still copied twice. Stop the workers 
 
 1. **Prepare.** On a staging system with the new code and production-like data, run
    `deployment:reindex --all --dry-run` to see which indices will be copied or rebuilt, and estimate copy and rebuild
-   time. `--dry-run` needs an index option such as `--all`. Check free disk space, `reindex_settings` and the worker
-   settings against the estimate. Take a backup if the change is risky (see
-   [Backups and Rollback](#backups-and-rollback)).
+   time. Check free disk space, `reindex_settings` and the worker settings against the estimate. Take a backup if the
+   change is risky (see [Backups and Rollback](#backups-and-rollback)).
 2. **Stop the workers in the process manager** (for example `supervisorctl stop`, or scale the worker deployment to
    zero). `messenger:stop-workers` is not enough: the process manager starts them again.
 3. **Deploy** the code and run `pimcore:deployment:classes-rebuild`. Its messages wait in the transport.
@@ -279,9 +277,9 @@ Notes:
 - With an index option (`--all`, `--classes`, …) a failing index doesn't stop the others; the command reports
   "Finished with errors" and exits with a non-zero status. Without options, the first class that fails stops the run.
 - Search keeps working during the deployment: reads go to the old index until the alias of each index switches.
-  The exception is a field type change whose existing values don't fit the new mapping: then the index is recreated
-  empty (see the [Reindexing Guide](../03_Reindexing/README.md)), and the class has no or incomplete search results
-  until the rebuild after step 5 has finished.
+  The exception is a field type change whose existing values don't fit the new mapping and that the copy can't
+  handle: then the index is recreated empty (see the [Reindexing Guide](../03_Reindexing/README.md)), and the class
+  has no or incomplete search results until the rebuild after step 5 has finished.
 - Element saves made while the workers are stopped wait in the index queue and are processed after step 5. Writes
   that a running worker processes during a copy go to the old index and are lost at the switch; a rebuild queued
   after the copy writes them again, except deletes. A copy that only applies changed `index_settings` queues no
@@ -301,11 +299,10 @@ deployment with the procedure above, and consider who may edit class definitions
   make (see the outdated checksums under [What Runs Where](#what-runs-where)), your save will copy the class even if
   your change doesn't touch the mapping.
 - Changing the class icon updates every document of the class whose icon differs, with one update-by-query request
-  in the worker that handles the class message. The request stays open until the engine has finished; measured on the
-  2026.3 line, which uses the same request, it took about 20 seconds for 100,000 documents, so plan minutes for
-  millions.
-- For a field type change, see the [Reindexing Guide](../03_Reindexing/README.md): it describes when the index is
-  recreated, and the expand and contract approach that avoids it.
+  in the worker that handles the class message. The request stays open until the engine has finished; on the
+  development machine above it took about 20 seconds for 100,000 documents, so plan minutes for millions.
+- For a field type change, see the [Reindexing Guide](../03_Reindexing/README.md): it describes how the copy handles
+  the change, and the expand and contract approach for fields that must stay searchable.
 
 ## Monitoring a Running Copy
 
@@ -339,7 +336,7 @@ Log lines of the `pimcore_generic_data_index` channel:
 | `Reindex task ... did not complete within N seconds` (error message of the failure) | The copy budget ran out |
 | `Keeping index "...": ... may still write into it` (warning) | The task could not be confirmed as cancelled; the index stays until the next copy |
 | `Cancelling leftover reindex task ...` (warning) | A copy found a task from an earlier aborted copy and cancels it |
-| `Recreating index for alias "..."` (warning) | The existing documents don't fit the new mapping; the index is recreated empty |
+| `Recreating index for alias "..."` (warning) | The index is recreated; see the Reindexing Guide |
 
 Messenger: `bin/console messenger:stats` shows the messages waiting per transport, and
 `bin/console messenger:failed:show --transport=pimcore_generic_data_index_failed` the failed ones.
@@ -350,8 +347,8 @@ Messenger: `bin/console messenger:stats` shows the messages waiting per transpor
 | --- | --- | --- |
 | The copy runs out of its budget (`did not complete within N seconds`) | The bundle cancels the task and deletes the new index. The old index stays live with the old mapping, the checksum is not stored, nothing is queued. A console command exits with a non-zero status; a worker moves the message to the failed transport without retrying it, because a retry with the same budget would run out of it as well. | Raise `max_polls` (and the worker redelivery), then repeat what failed in a quiet period: run the command again, or retry the failed message (`messenger:failed:retry --transport=pimcore_generic_data_index_failed`). `deployment:reindex --all` only helps where it still detects the change, for example a class whose checksum was not stored; it compares stored states and doesn't know about unfinished copies. |
 | The task reports an error, or the cluster is unreachable | As above. Single failed status polls are retried and don't abort the copy. | Fix the cause, then as above. |
-| The existing documents don't fit the new mapping | The index is recreated empty with the new mapping (`Recreating index for alias`); see the [Reindexing Guide](../03_Reindexing/README.md). | Run enough workers for the rebuild and watch `generic-data-index:status`. After `generic-data-index:reindex`, which queues nothing, run `update:index -c <id>` for a class or `-a` for assets; for the document index, run `update:index` without options, which on 2.5 rebuilds all indices. |
-| The task could not be confirmed as cancelled | The new index is kept (`Keeping index` warning). | The next copy of the index cancels the leftover task and deletes the index; or remove it by hand (see [Housekeeping](#housekeeping)). |
+| The existing documents don't fit the new mapping | See the [Reindexing Guide](../03_Reindexing/README.md); the log shows `Recreating index for alias` if the index is recreated. | Run enough workers for the rebuild and watch `generic-data-index:status`. If the copy came from `generic-data-index:reindex`, nothing was queued: run `update:index -c <id>`, `-a` or `-d` for the recreated index. |
+| The task could not be confirmed as cancelled | The new index is kept (`Keeping index` warning). | The next copy of the index cancels the leftover task and deletes the index. Remove it by hand only after the tasks API shows no task for it and no copy process is running; `cleanup:unused-indices` checks the age and the alias, not running tasks. |
 | The worker or console process was killed during the copy | The engine task keeps running; its new index stays. | The next copy of the index cancels the task. Check the tasks API before you start one by hand. |
 | Valid languages changed in the system settings, and a copy failed | The message fails like a class mapping message: it is retried 3 times (not at all when a copy ran out of its budget), then goes to the failed transport. The indices after the failing one are not updated in that run; the retry copies every index again. Two language messages never run at the same time: the second one waits for the first (lock `languages`), and a message of a save that a later save has replaced is skipped (`Skipping a language change that a later settings save has replaced`). The saves are recorded by the version with this change only: a save on a node that still runs the previous version during a rolling deployment can be skipped as well; run `deployment:reindex --all` after the deployment in that case. | Fix the cause, then retry the failed message (`messenger:failed:retry --transport=pimcore_generic_data_index_failed`), which copies every index again, or run `deployment:reindex --all`. Indices it reports with "no stored state yet" need `update:index` once (see [Other Index Changes](./03_Index_Management.md#other-index-changes)). Classes whose only language-dependent data is a localized classification store keep their checksum; rebuild them with `update:index -c <id>` (see [Languages](../03_Reindexing/README.md#languages)). |
 | `deployment:reindex` without options fails for one class | The classes after it are not processed in this run. | Fix the cause and run the command again, or use `--all`, which continues with the other indices. |
@@ -373,7 +370,7 @@ workers handle the messages. The waiting process logs a notice and blocks until 
 process died expires after the longest copy attempt (the wait of `reindex_settings.max_polls` × `poll_interval`,
 one hour by default, plus the cancellation of a stuck task before and after it) and a quarter of that. An update
 whose lock was taken over meanwhile stops with an `IndexLockException` instead of going on. Versions before
-2.5.18 have no lock: there, the second copy cancels the first (it removes
+2026.3.5 have no lock: there, the second copy cancels the first (it removes
 running copies of its target before it starts), and the class index can disappear completely.
 
 To stop a copy, first stop the process that waits for it (the worker or the console command), then cancel the task.
@@ -407,27 +404,19 @@ until `deployment:reindex` runs, or until the next save of an affected class cop
 3. Deploy with the [Deployment Procedure](#deployment-procedure) in a planned window.
 
 Where an upgrade note names `update:index` without options, be aware that it adds every element of every index to
-the index queue. Limit it with `-c` or `-a` where the note allows; 2.5 has no option for the document index alone.
+the index queue. Limit it with `-c`, `-a` or `-d` where the note allows.
 
 ## Housekeeping
 
-- **Leftover indices.** An index that exists as both `-odd` and `-even` without a running copy task is a leftover of
-  an aborted copy. 2.5 has no command to remove it; delete it in the search engine, after three checks:
-
-  ```
-  GET _cat/aliases/<index_prefix>*?v
-  GET _tasks?actions=*reindex&detailed=true
-  DELETE /<leftover index>
-  ```
-
-  Delete only the index that the alias doesn't point to, only if no task names it as source or target, and only
-  while no worker or command copies: while a copy runs, its new index has no alias yet, and deleting it breaks the
-  copy. A finished task alone is not enough, because the process that waits for it switches the alias a few seconds
-  later. Stop the workers and wait for running commands, then check the tasks API right before the delete.
+- **Leftover indices.** An index that exists as both `-odd` and `-even` is a leftover of an aborted copy only if no
+  copy is running: no reindex task in the tasks API and no worker or command that copies. A finished task alone is not
+  enough, because the process that waits for it switches the alias a few seconds later. Remove leftovers with
+  `cleanup:unused-indices`, run `--dry-run` first, and keep `--min-age` above your longest copy (see
+  [Cleaning Up Unused Indices](./03_Index_Management.md#cleaning-up-unused-indices)).
 - **Mapping growth.** Removed fields and languages stay in the mapping after a copy or an in-place update and count
-  against `index.mapping.total_fields.limit` (see [Total fields limit](./03_Index_Management.md#total-fields-limit)).
-  Only `update:index -r` removes them, and it leaves the index empty until the rebuild has finished. On large indices
-  plan it like a deployment, with the rebuild time, or leave the entries.
+  against `index.mapping.total_fields.limit` (see [Index Options](./03_Index_Management.md#index-options)). Only
+  `update:index -r` removes them, and it leaves the index empty until the rebuild has finished. On large indices plan
+  it like a deployment, with the rebuild time, or leave the entries.
 - **Deleted elements.** If a worker processed the delete of an element during a copy, the element stays in the new
   index, and a rebuild doesn't remove it. Only `update:index -r` removes such documents (see
   [Known Limitations](../03_Reindexing/README.md#known-limitations)).
@@ -438,15 +427,14 @@ the index queue. Limit it with `-c` or `-a` where the note allows; 2.5 has no op
 | --- | --- | --- |
 | A class change is not searchable or filterable after a deployment | `deployment:reindex --all --dry-run` | Run `deployment:reindex --all`. Editing a field collection, object brick or classification store triggers nothing; the next save of an affected class or `deployment:reindex` applies the change |
 | A command or worker fails with `did not complete within N seconds` | Document count of the index, `reindex_settings` | Raise `max_polls`, then run the command again or retry the failed message (see [When a Copy Fails](#when-a-copy-fails-times-out-or-is-cancelled)) |
-| `generic-data-index:status` warns about `-odd` and `-even` | `GET _tasks?actions=*reindex&detailed=true` | Task running: wait. No task and no worker or command copying: remove the leftover by hand (see [Housekeeping](#housekeeping)) |
+| `generic-data-index:status` warns about `-odd` and `-even` | `GET _tasks?actions=*reindex&detailed=true` | Task running: wait. No task and no worker or command copying: `cleanup:unused-indices --dry-run`, then without `--dry-run` |
 | The index queue doesn't drain | Are workers running? Does one consume `scheduler_generic_data_index`? `messenger:stats`, failed messages | Start the workers, consume the scheduler transport, handle failed messages |
 | Indexing stalls for a long time after a class save | Tasks API, log line `Reindexing class mapping` | A worker is copying; wait, or run more workers or a dedicated worker for copies |
-| The index is empty or incomplete after a class change | Log line `Recreating index for alias` | Let the rebuild run; watch `generic-data-index:status` |
-| An index is empty after `generic-data-index:reindex` | Log line `Recreating index for alias` | `update:index -c <id>` for a class, `-a` for assets, `update:index` without options for documents (rebuilds all indices on 2.5) |
-| Elements saved during a copy show old values | Did the copy queue a rebuild (settings-only copy, `generic-data-index:reindex`)? Were workers running? | `update:index -c <id>` or `-a`; `update:index` for documents |
+| The index is empty or incomplete after a class change | Log line `Recreating index for alias` | Let the rebuild run; watch `generic-data-index:status`. After `generic-data-index:reindex` nothing is queued: run `update:index -c <id>`, `-a` or `-d` |
+| Elements saved during a copy show old values | Did the copy queue a rebuild (settings-only copy)? Were workers running? | `update:index -c <id>`, `-a` or `-d` |
 | Deleted elements are still found | Was the element deleted during a copy? | `update:index -r` for that index in a planned window |
 | A harmless class save started a long copy | `deployment:reindex --all --dry-run` before the save | Run `deployment:reindex --all` after every deployment and upgrade |
 | Messages in `pimcore_generic_data_index_failed` | `messenger:failed:show --transport=pimcore_generic_data_index_failed` | Fix the cause, then `messenger:failed:retry --transport=pimcore_generic_data_index_failed` |
 | Workers restart during the day | Class or system settings saves | Expected; make sure the process manager restarts them |
 | Writes rejected, disk usage high | Engine disk allocation, leftover indices | Remove leftovers, add disk space before the next copy |
-| Total fields limit exceeded | Field count of the mapping | See [Total fields limit](./03_Index_Management.md#total-fields-limit) |
+| Total fields limit exceeded | Field count of the mapping | See [Total Fields Limit](./03_Index_Management.md#total-fields-limit) |

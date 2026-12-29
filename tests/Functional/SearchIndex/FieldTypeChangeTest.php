@@ -15,6 +15,7 @@ namespace Functional\SearchIndex;
 
 use Carbon\Carbon;
 use Codeception\Test\Unit;
+use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\DefaultSearch\AttributeType;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\FieldCategory;
 use Pimcore\Bundle\GenericDataIndexBundle\Enum\SearchIndex\MappingChangeStrategy;
 use Pimcore\Bundle\GenericDataIndexBundle\Model\SearchIndex\Mapping\MappingUpdateResult;
@@ -73,7 +74,7 @@ use Psr\Log\NullLogger;
  *   database values are cleared before the type change while the index keeps the text values. That
  *   is the state the copy has to handle: documents written under the old mapping.
  * - The PHP classes generated for the old definition stay loaded in this process, so their typed
- *   getters may hand a number over as a numeric string. The index maps the field as float either way.
+ *   getters may hand a number over as a numeric string. The index maps the field as double either way.
  *
  * @internal
  */
@@ -197,7 +198,10 @@ final class FieldTypeChangeTest extends Unit
         $this->assertSame([$this->standardFieldPath(self::FIELD)], $result->getStrippedPaths());
         $this->assertFalse($result->isRecreated());
         $this->assertCopiedIntoOtherIndex($class, $liveIndex);
-        $this->assertSame('float', $this->getStandardFieldMapping($class)[self::FIELD]['type'] ?? null);
+        $this->assertSame(
+            AttributeType::DOUBLE->value,
+            $this->getStandardFieldMapping($class)[self::FIELD]['type'] ?? null
+        );
         foreach ($objects as $seed => $object) {
             $fields = $this->getStandardFields($class, $object);
             $this->assertArrayNotHasKey(self::FIELD, $fields, 'A3: the changed field is left out of the copy');
@@ -214,6 +218,59 @@ final class FieldTypeChangeTest extends Unit
         foreach ($objects as $seed => $object) {
             $this->assertNumericValue(40 + $seed, $this->getStandardFields($class, $object)[self::FIELD] ?? null);
         }
+    }
+
+    /**
+     * A purely additive class change is applied in place by every entry point: the alias stays where it is.
+     *
+     * @dataProvider entryPointProvider
+     */
+    public function testAnAdditiveClassChangeIsAppliedInPlace(string $entryPoint): void
+    {
+        $class = $this->createClass('GdiFtcAdditive' . $entryPoint, [$this->input(self::FIELD)]);
+        $this->createObjects($class, static function (Concrete $object, int $seed): void {
+            $object->set(self::FIELD, 'abc-' . $seed);
+        });
+        $liveIndex = $this->tester->getIndexName($class->getName(), true);
+
+        $this->changeClassFields($class, [$this->input(self::FIELD), $this->input(self::KEEP_FIELD)]);
+        $this->runEntryPoint($entryPoint, $class);
+
+        $this->assertSame($liveIndex, $this->tester->getIndexName($class->getName(), true));
+        $this->assertArrayHasKey(self::KEEP_FIELD, $this->getStandardFieldMapping($class));
+    }
+
+    /**
+     * A property the live mapping has and the new one lacks cannot be removed by putMapping, so every entry point
+     * copies, and the removed field is gone from the mapping of the new index.
+     *
+     * @dataProvider entryPointProvider
+     */
+    public function testARemovedClassFieldTakesTheCopy(string $entryPoint): void
+    {
+        $class = $this->createClass(
+            'GdiFtcRemoved' . $entryPoint,
+            [$this->input(self::FIELD), $this->input(self::KEEP_FIELD)]
+        );
+        $this->createObjects($class, static function (Concrete $object, int $seed): void {
+            $object->set(self::FIELD, 'abc-' . $seed);
+            $object->set(self::KEEP_FIELD, 'keep-' . $seed);
+        });
+        $liveIndex = $this->tester->getIndexName($class->getName(), true);
+
+        $this->changeClassFields($class, [$this->input(self::KEEP_FIELD)]);
+        $this->runEntryPoint($entryPoint, $class);
+
+        $this->assertCopiedIntoOtherIndex($class, $liveIndex);
+        $this->assertArrayNotHasKey(self::FIELD, $this->getStandardFieldMapping($class));
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function entryPointProvider(): array
+    {
+        return ['class save' => ['save'], 'deployment:reindex' => ['deployment'], 'update:index' => ['update']];
     }
 
     /**
@@ -612,7 +669,10 @@ final class FieldTypeChangeTest extends Unit
             $this->tester->countIndexDocuments($this->getAlias($class)),
             'The recreated index is empty until the queue is processed'
         );
-        $this->assertSame('float', $this->getStandardFieldMapping($class)[self::FIELD]['type'] ?? null);
+        $this->assertSame(
+            AttributeType::DOUBLE->value,
+            $this->getStandardFieldMapping($class)[self::FIELD]['type'] ?? null
+        );
         $this->assertSame(count($objects), $this->tester->countQueuedDataObjects($this->getIds($objects)));
 
         $this->tester->processIndexQueue();
@@ -936,6 +996,27 @@ final class FieldTypeChangeTest extends Unit
         return $reloaded;
     }
 
+    private function runEntryPoint(string $entryPoint, ClassDefinition $class): void
+    {
+        if ($entryPoint === 'save') {
+            $this->applyClassMapping($class);
+
+            return;
+        }
+
+        $class = $this->reloadClass($class);
+        if ($entryPoint === 'deployment') {
+            $this->tester->runConsoleCommand(self::DEPLOYMENT_COMMAND, ['--classes' => true]);
+            $this->indexStateTouched = true;
+
+            return;
+        }
+
+        /** @var IndexUpdateServiceInterface $indexUpdateService */
+        $indexUpdateService = $this->tester->grabService(IndexUpdateServiceInterface::class);
+        $indexUpdateService->setReCreateIndex(false)->updateClassDefinition($class);
+    }
+
     /**
      * Applies the current class definition to its index like the class mapping message does, but
      * without asking for the rebuild: queue entries afterwards come from the mapping update itself.
@@ -1095,7 +1176,7 @@ final class FieldTypeChangeTest extends Unit
      * data access objects pass a loaded or saved numeric value through the setter of the generated
      * PHP class, and the class generated for the old input field (still loaded in this process)
      * accepts only a string. A decimal numeric value is a string; a plain one an int or a float.
-     * The index maps both as float.
+     * The index maps both as double.
      */
     private function decimalNumeric(string $name): Numeric
     {

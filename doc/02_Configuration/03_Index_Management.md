@@ -1,33 +1,49 @@
+---
+title: Index Management
+description: Manage search indices for the Generic Data Index, including creation, updates, queue processing, and deployment.
+---
+
 # Index Management
 
-It is important to index all assets and data object in Pimcore in order to be able to use the search and listing features powered by the Generic Data Index bundle.
+The Generic Data Index must index all assets, data objects, and documents
+to power search and listing features in Pimcore.
 
 For an overview of which changes require a reindex, which of them are handled automatically and which command to run for the rest, see the [Reindexing Guide](../03_Reindexing/README.md).
 
-## Define Index Prefix
+## Console Commands Overview
 
-To avoid duplicate names or index interferences in your search engine, it is necessary to define an index name prefix, which is added to all indices created by Generic Data Index. 
-Default one is `pimcore_`.
+| Command | Description |
+|---------|-------------|
+| `generic-data-index:update:index` | Update index mappings and queue all elements for reindex from the database |
+| `generic-data-index:update:index -r` | Delete and recreate indices, then queue all elements |
+| `generic-data-index:reindex` | Native search engine reindex (odd/even copy of every index; queues a rebuild from the database only for indices whose copy left out fields, that had to be created empty, or whose mapping a custom index handler applied) |
+| `generic-data-index:deployment:reindex` | Update indices only for class definitions changed since the last deployment |
+| `generic-data-index:cleanup:unused-indices` | Delete managed indices not referenced by any alias (`-odd`/`-even` suffixes only) |
+| `generic-data-index:status` | Status of every index (complete, rebuilding with progress, copying, degraded, incomplete), queue depth and failed messages; `--wait` and `--check` for pipelines |
 
-This can be done by defining following configuration:
+## Index Prefix
 
-```yaml 
+Define an index name prefix to avoid naming collisions in shared search engine clusters.
+The default prefix is `pimcore_`.
+
+```yaml
 pimcore_generic_data_index:
     index_service:
         client_params:
-            index_prefix: 'my_prefix' # Prefix for all index names created by Generic Data Index
+            index_prefix: 'my_prefix'
 ```
 
 ## Created Indices
 
-The Generic Data Index generates indices for the following entities:
+The Generic Data Index creates the following indices:
 
-* Assets search index (one alias and one index)
-* Data objects search index (one alias and one index per class definition)
+- **Assets** - one alias and one index
+- **Data objects** - one alias and one index per class definition
 
-For the asset and data object indices the Generic Data Index uses an alias (e.g. `<index_prefix>_asset`) that points to the
-most current index (e.g. `<index_prefix>_asset-odd`). The alias name always stays the same, the index names alternate
-between `-odd` and `-even` suffix. For more details also see 'Updating index structure for data indices' in the next section.
+Each index uses an alias (e.g. `<prefix>_asset`) pointing to the current index
+(e.g. `<prefix>_asset-odd`). The alias name stays constant; the backing index alternates
+between `-odd` and `-even` suffixes during reindexing (see
+[Updating index structure](#updating-index-structure) below).
 
 ### Why `-odd` and `-even` Suffixes?
 
@@ -43,45 +59,49 @@ asset index or class definition. Both suffixes exist side by side only transient
 while a reindex is running. If `-odd` and `-even` indices for the same alias exist
 permanently, they are leftovers from a reindex that was interrupted (e.g. by a killed
 process) before its cleanup could run. Such orphaned indices are not used by the bundle
-and can be deleted, as long as they are not referenced by any alias and no reindex task
-writes into them: while a reindex runs, its new index has no alias yet. See
-[Housekeeping](./07_Operations_Guide.md#housekeeping) in the Operations Guide.
+and can be removed with the [cleanup command](#cleaning-up-unused-indices).
 
-The default index settings use `number_of_shards: 1`, so the total shard count of the
-cluster scales with the number of class definitions — not with the suffix scheme.
+The [default index settings](#index-options) use `number_of_shards: 1`, so the total
+shard count of the cluster scales with the number of class definitions — not with the
+suffix scheme.
 
 ## Keeping Indices Up to Date
 
-The element search indices need to be created via the following console commands:
+Create and update indices with:
 
-```
-# create/update all indices + their mappings and add all items to the index queue
+```bash
 bin/console generic-data-index:update:index
 ```
 
-The command will create the indices and add all assets and data objects to the index queue. The queue will be processed by Symfony messenger workers (`pimcore_generic_data_index_queue` queue).
+This command creates the indices and queues all assets and data objects for indexing.
+The Symfony Messenger `pimcore_generic_data_index_queue` transport processes the queue.
 
-### Refreshing of the index
+### Index Refresh
 
-By default, the index queue is refreshed after each bulk operation as the items are processed asynchronously with the Symfony messenger.
-If you want to perform index refresh immediately you can use enable synchronous processing by injecting the `SynchronousProcessingServiceInterface` and calling `enable()` method.
+By default, the index refreshes after each bulk operation since items are processed
+asynchronously via Symfony Messenger.
 
-Available methods:
-- `enable()`: enable synchronous processing
-- `disable()`: disable synchronous processing
-- `isEnabled()`: check if synchronous processing is enabled
+To force synchronous processing (immediate refresh), inject
+`SynchronousProcessingServiceInterface` and call `enable()`:
 
-### Index Queue Options
+| Method | Description |
+|--------|-------------|
+| `enable()` | Enable synchronous processing |
+| `disable()` | Disable synchronous processing |
+| `isEnabled()` | Check current mode |
 
-The indexing queue considers the following options:
+### Queue Options
 
-- **worker_count** (default 1): number of messenger workers to process the queue. Set this to the actual used parallel number of `messenger:consume` workers to improve the calculation of items per batch.
-- **min_batch_size** (default 5): minimum number of items to process in one batch (when using multiple workers) 
-- **max_batch_size** (default 400): maximum number of items to process in one batch
+Configure the indexing queue batch behavior:
 
-Based on this configuration, the queue will be processed in batches of `min_batch_size` to `max_batch_size` items. The number of items per batch is calculated based on the number of workers and the number of items in the queue.
+| Option | Default | Description |
+|--------|---------|-------------|
+| `worker_count` | 1 | Number of parallel `messenger:consume` workers. Improves batch size calculation. |
+| `min_batch_size` | 5 | Minimum items per batch (relevant with multiple workers) |
+| `max_batch_size` | 400 | Maximum items per batch |
 
-Sample configuration:
+The queue calculates batch sizes dynamically between `min_batch_size` and `max_batch_size`
+based on the number of workers and queue depth.
 
 ```yaml
 pimcore_generic_data_index:
@@ -92,55 +112,50 @@ pimcore_generic_data_index:
             max_batch_size: 400
 ```
 
-#### Related elements
+### Related Elements
 
-The indexing queue is automatically populated whenever an element undergoes an update operation. This process includes not only the modified element itself but also any related elements. By default, this indexing occurs asynchronously through Symfony Messenger.
+Updating an element automatically enqueues its related elements for reindexing.
+By default, this runs asynchronously through Symfony Messenger.
 
-For scenarios requiring immediate processing, you can temporarily switch to synchronous mode by utilizing the `SynchronousProcessingRelatedIdsServiceInterface`.
-
-Available methods are:
+For immediate processing, use `SynchronousProcessingRelatedIdsServiceInterface`:
 
 | Method | Description |
 |--------|-------------|
-| `enable()` | Activates synchronous processing mode |
-| `disable()` | Reverts to asynchronous processing mode |
-| `isEnabled()` | Returns the current processing mode status |
+| `enable()` | Activate synchronous processing |
+| `disable()` | Revert to asynchronous processing |
+| `isEnabled()` | Return current processing mode |
 
 :::info
 
-Currently the `SynchronousProcessingRelatedIdsServiceInterface` interface does not influence the behavior of delete operations. They are always processed synchronously.
+`SynchronousProcessingRelatedIdsServiceInterface` does not affect delete operations.
+Deletes always process synchronously.
 
 :::
 
-
 ### Repairing Indices
 
-Sometimes it might be needed to delete and recreate the index from the Pimcore database
-(for example if the mapping changed and cannot be updated).
+To delete and recreate an index from the Pimcore database (e.g. after an incompatible
+mapping change), pass the `-r` option:
 
-Do this with the index update command and pass `-r` option (which deletes and recreates the index).
-```
-# delete index and recreate it
+```bash
 bin/console generic-data-index:update:index -r
 ```
-Without the `-r` option, the index mapping is just updated and all items are added into the queue
-for a reindex from the Pimcore database. 
 
+Without `-r`, the command only updates the index mapping and queues all items for reindex.
 
-### Updating Index Structure for Data Indices
+### Updating Index Structure
 
-Index mapping is updated automatically when a class definition is saved or the valid languages are changed in the
-system settings. Other mapping changes, for example to field collections, object bricks or languages in config files,
-need a command; see the [Reindexing Guide](../03_Reindexing/README.md).
-Sometimes it might be necessary to update the index structure manually.
-
-Do this with the reindex command. This command does native opensearch/elasticsearch re-indexing within the search
-indices. It reads the database only for indices whose copy left out fields after a field type change, that had to be
-created empty, or whose mapping a custom index handler applied: their elements are queued for a rebuild (see
+Index mappings update automatically when a class definition is saved or the valid languages
+are changed in the system settings. Other mapping changes, for example to field collections,
+object bricks or languages in config files, need a command; see the
+[Reindexing Guide](../03_Reindexing/README.md).
+For manual updates, run the reindex command. This performs a native OpenSearch/Elasticsearch
+reindex within the search indices. It reads the database only for indices whose copy left out
+fields after a field type change, that had to be created empty, or whose mapping a custom index
+handler applied: their elements are queued for a rebuild (see
 [Field Type Changes](../03_Reindexing/README.md#field-type-changes)).
 
-```
-# updates index mapping with native reindexing
+```bash
 bin/console generic-data-index:reindex
 ```
 
@@ -196,18 +211,19 @@ database and prints a notice per index. Run the messenger workers to fill these 
 
 ### Handling Failed Messages
 
-By default, the messenger will retry failed messages 3 times and then send them into the failed queue `pimcore_generic_data_index_failed`.
-If you want to retry failed messages, you can use the following command:
+The messenger retries failed messages 3 times, then routes them to the
+`pimcore_generic_data_index_failed` transport. Retry failed messages with:
 
+```bash
+bin/console messenger:failed:retry --transport=pimcore_generic_data_index_failed -vv
 ```
-php bin/console messenger:failed:retry --transport=pimcore_generic_data_index_failed -vv
-```
 
-Pass `--transport`: the bundle sets its failure transport on its own transport, not as the global default. What to do
-with a failed message whose index copy ran out of time is described in the
-[Operations Guide](./07_Operations_Guide.md#when-a-copy-fails-times-out-or-is-cancelled).
+Pass `--transport`: the bundle sets its failure transport on its own transport, not as the
+global default. What to do with a failed message whose index copy ran out of time is described
+in the [Operations Guide](./07_Operations_Guide.md#when-a-copy-fails-times-out-or-is-cancelled).
 
-For the further commands please refer to the [Symfony Messenger documentation](https://symfony.com/doc/current/messenger.html#saving-retrying-failed-messages).
+See the [Symfony Messenger documentation](https://symfony.com/doc/current/messenger.html#saving-retrying-failed-messages)
+for additional commands.
 
 ## Index Status
 
@@ -310,16 +326,14 @@ final class StartExportWhenIndexComplete
 }
 ```
 
-## Configuring index options (Maximum Item Limit, ...)
+## Index Options
 
-You can configure different options to use with your indices. The available options can differ depending on which 
-engine you are using. Make sure to check the corresponding documentation, before using any options.
+Configure search engine-specific index options. Check your engine's documentation
+for available settings.
 
-See the `Maximum Item limit` and `Total fields limit` sections for examples.
+### Maximum Result Window
 
-### Maximum Item limit
-
-The bundle sets the limit of retrievable items (`max_result_window`) to 10,000,000 by default
+The bundle sets the limit of retrievable items to 10,000,000 by default
 (`config/pimcore/default_index_settings.yaml`). Change it with:
 
 ```yaml
@@ -329,12 +343,19 @@ pimcore_generic_data_index:
             max_result_window: 20000000
 ```
 
-### Total fields limit
+### Total Fields Limit
 
 The bundle sets the field limit per index to 100,000 by default
 (`config/pimcore/default_index_settings.yaml`). Classification stores are a common reason to exceed it:
-every group of the store is mapped with each of its keys, regardless of the groups allowed in the class
-definition, and the values of a localized store add fields per language. Increase the limit with:
+each group is mapped with each of its keys, and a localized key adds a field per valid language.
+Restricting the allowed groups of the classification store field in the class definition maps only those
+groups and reduces the field count, and so does marking the keys that do not need a language as not
+localized. The two are not equivalent in what they keep. A group that is not allowed stays in `_source` and
+remains readable. A key that is not localized has no per-language value written to the document at all, so
+those values become unrecoverable *from the index*: they are still in the database, but nothing reads them
+back out of a search result, and an object indexed before the change keeps them in `_source` only until its
+document is next rewritten. Localizing the key again and re-indexing its objects is what brings them back.
+Otherwise, increase the limit with:
 
 ```yaml
 pimcore_generic_data_index:
@@ -346,15 +367,35 @@ pimcore_generic_data_index:
                         limit: 200000
 ```
 
+Use the nested keys shown above. Your `index_settings` are merged key by key into the defaults,
+so only the same nested path replaces the default value.
+
 :::info
 
-If an index was already created before setting this parameter, the index needs to be recreated.
+The configured value is sent in the create request of an index, so an index that already exists keeps
+the limit it was created with until it is recreated:
 
-```
+```bash
 bin/console generic-data-index:update:index -r
 ```
 
+The engine setting itself is dynamic, so the limit of a standing index can also be raised directly
+(`PUT /<index>/_settings` with `index.mapping.total_fields.limit`) without a reindex. The bundle never
+does that on its own.
+
 :::
+
+What counts against the limit is not only the leaf fields: the engine counts the leaves **plus** the
+object and nested nodes **plus** the sub-fields of a multi-field.
+
+Raising the limit is supported, and it is not free: the mapping of every index lives in the cluster
+state, which every node holds and which is read on each mapping lookup, so a larger mapping makes that
+state bigger and its lookups slower.
+
+A mapping over the configured limit is refused by this bundle before the engine is asked for it, naming
+the field count and the column it comes from. The engine's own check runs only after it has parsed the
+mapping, so a mapping far enough over the limit exhausts the heap of the cluster manager instead of
+answering with an error.
 
 ### Full-text search fields
 
@@ -391,17 +432,54 @@ log channel.
 
 ## Deployment and Index Management
 
-### Pimcore Class Definitions
+### Class Definition Changes
 
-After every class definition update you should run the following command to update the index structure:
+After updating class definitions during deployment, run:
 
+```bash
+bin/console generic-data-index:deployment:reindex
 ```
-php bin/console generic-data-index:deployment:reindex
-```
 
-This command will update the index structure for all data object classes which were created/updated since the last deployment and reindex all data objects for relevant classes.
-On large indices, stop the messenger workers before `pimcore:deployment:classes-rebuild` and follow the
+This updates the index structure for all class definitions modified since the last
+deployment and reindexes data objects for affected classes. On large indices, stop the
+messenger workers before `pimcore:deployment:classes-rebuild` and follow the
 [Deployment Procedure](./07_Operations_Guide.md#deployment-procedure).
+
+### Cleaning Up Unused Indices
+
+To clean up managed indices that are no longer referenced by any alias, run:
+
+```bash
+bin/console generic-data-index:cleanup:unused-indices
+```
+
+This only targets indices with the configured prefix and a `-odd` or `-even` suffix.
+To preview deletions without making changes, use `--dry-run`:
+
+```bash
+bin/console generic-data-index:cleanup:unused-indices --dry-run
+```
+
+During a reindex the new `-odd`/`-even` index is created and populated before it is attached
+to its alias, so for the duration of that window it carries the configured prefix and suffix
+but is not referenced by any alias. To avoid deleting an index that is actively being built,
+indices younger than `--min-age` seconds (default: `86400`, i.e. 24 hours) are never
+considered unused. Indices whose creation date cannot be determined are also skipped.
+On large indices a copy can take hours; see
+[Housekeeping](./07_Operations_Guide.md#housekeeping) in the Operations Guide.
+
+```bash
+bin/console generic-data-index:cleanup:unused-indices --min-age=3600
+```
+
+> **Warning:** Only lower `--min-age` or disable the guard entirely (`--min-age=0`) when you
+> are sure no reindex (e.g. `generic-data-index:reindex` or
+> `generic-data-index:deployment:reindex`) is currently running or expected to take longer
+> than the chosen threshold. A class save that changes a field type also runs an odd/even
+> copy, in a messenger worker. With the default `reindex_settings` each copy attempt can take up to
+> one hour; a copy that strips fields after parsing failures makes up to 3 attempts, and the messenger
+> retries of a worker can repeat a copy that timed out. Run a `--dry-run` first to review what would be
+> deleted.
 
 ### Other Index Changes
 
@@ -472,8 +550,8 @@ Notes:
   definition's `columnLength` (default 190). The fields stay searchable, filterable and sortable.
 - Changed calculator logic is only reflected after an element is saved again (see
   [Refreshing calculated values after a calculator change](#refreshing-calculated-values-after-a-calculator-change) below).
-- Calculated fields inside field collections and object bricks are not read from the query store
-  and keep live behavior.
+- Calculated fields inside field collections, object bricks and blocks are not read from the query
+  store and keep live behavior.
 - Switching the mode does not change the index mapping, so it does not trigger an automatic
   reindex: values converge as elements are saved or reprocessed by the index queue.
 
